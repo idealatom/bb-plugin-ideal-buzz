@@ -1,0 +1,65 @@
+import { defineRpcContract } from "@get-bb/plugin-sdk";
+import { z } from "zod";
+
+const person = z.object({ pubkey: z.string(), name: z.string() });
+
+const conversation = z.object({
+  id: z.string(),
+  peer: person,
+  topic: z.string(),
+  /** Who opened it: this bb ("out") or the other person ("in"). */
+  direction: z.enum(["out", "in"]),
+  status: z.enum(["invited", "open", "paused", "closed"]),
+  /** The thread of this bb's negotiator; null until it has something to answer. */
+  threadId: z.string().nullable(),
+  /** The thread that asked for the conversation and gets its result. */
+  parentThreadId: z.string().nullable(),
+  messageCount: z.number(),
+  updatedAt: z.number(),
+});
+export type Conversation = z.infer<typeof conversation>;
+
+const message = z.object({
+  id: z.string(),
+  mine: z.boolean(),
+  type: z.enum(["start", "say", "done", "stop"]),
+  text: z.string(),
+  files: z.array(
+    z.object({ name: z.string(), size: z.number(), downloadable: z.boolean() }),
+  ),
+  createdAt: z.number(),
+});
+export type Message = z.infer<typeof message>;
+
+const id = z.object({ id: z.string() }).strict();
+const ok = z.object({ ok: z.literal(true) });
+
+export const rpcContract = defineRpcContract({
+  state: {
+    input: z.null(),
+    output: z.object({
+      host: z.string().nullable(),
+      connection: z.enum(["offline", "connecting", "online"]),
+      error: z.string().nullable(),
+      me: person,
+      canInvite: z.boolean(),
+      people: z.array(person),
+      conversations: z.array(conversation),
+      rules: z.string(),
+    }),
+  },
+  messages: { input: id, output: z.object({ messages: z.array(message) }) },
+  join: {
+    input: z
+      .object({ invite: z.string().trim().min(1), name: z.string().trim().min(1).max(60) })
+      .strict(),
+    output: ok,
+  },
+  invite: { input: z.null(), output: z.object({ url: z.string() }) },
+  accept: {
+    input: z.object({ id: z.string(), projectId: z.string(), rules: z.string().max(8000) }).strict(),
+    output: z.object({ threadId: z.string() }),
+  },
+  stop: { input: id, output: ok },
+  resume: { input: id, output: ok },
+});

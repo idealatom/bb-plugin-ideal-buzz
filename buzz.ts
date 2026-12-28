@@ -1,0 +1,330 @@
+// The Buzz relay as this plugin needs it: signed events over one WebSocket, files over HTTP.
+import { createHash, randomUUID } from "node:crypto";
+import { finalizeEvent, getPublicKey, verifyEvent, type NostrEvent } from "nostr-tools/pure";
+import WebSocket from "ws";
+
+const KIND = {
+  profile: 0,
+  message: 9,
+  addMember: 9000,
+  createChannel: 9007,
+  members: 13534,
+  auth: 22242,
+  blossom: 24242,
+  http: 27235,
+  addedToChannel: 44100,
+} as const;
+
+export type MessageType = "start" | "say" | "done" | "stop";
+export type RemoteFile = { name: string; size: number; mime: string; url: string; sha256: string };
+export type Incoming = {
+  id: string;
+  author: string;
+  type: MessageType;
+  topic: string | null;
+  text: string;
+  files: RemoteFile[];
+  createdAt: number;
+};
+export type Member = { pubkey: string; role: string };
+
+const TYPES: readonly string[] = ["start", "say", "done", "stop"];
+const TIMEOUT_MS = 15_000;
+/** The relay pings every 30 s; silence for longer means a dead link, e.g. after sleep. */
+const SILENCE_MS = 75_000;
+
+const now = () => Math.floor(Date.now() / 1000);
+const sha256 = (data: Uint8Array | string) => createHash("sha256").update(data).digest("hex");
+const tag = (event: NostrEvent, name: string) => event.tags.find((t) => t[0] === name)?.[1];
+
+/** Accepts an invite link or a bare server address. */
+export function parseInvite(text: string): { host: string; code: string | null } {
+  const url = new URL(text.includes("://") ? text : `https://${text}`);
+  const code = /^\/invite\/([^/]+)$/.exec(url.pathname)?.[1] ?? null;
+  return { host: url.host, code };
+}
+
+/** A name that is safe as one path segment and that the relay accepts. */
+export function safeFileName(name: string): string {
+  const clean = name.replace(/[/\\\p{Cc}]/gu, "_").replace(/^\.+/, "_").slice(-100);
+  return clean || "file";
+}
+
+function parseFile(imeta: string[]): RemoteFile | null {
+  const field = (key: string) =>
+    imeta.find((part) => part.startsWith(`${key} `))?.slice(key.length + 1);
+  const [url, sha, mime, size] = [field("url"), field("x"), field("m"), Number(field("size"))];
+  if (!url || !sha || !/^[0-9a-f]{64}$/.test(sha) || !mime || !Number.isFinite(size)) return null;
+  return { url, sha256: sha, mime, size, name: safeFileName(field("filename") ?? "file") };
+}
+
+export function parseMessage(event: NostrEvent): Incoming | null {
+  const type = tag(event, "bb");
+  if (type === undefined || !TYPES.includes(type)) return null;
+  return {
+    id: event.id,
+    author: event.pubkey,
+    type: type as MessageType,
+    topic: tag(event, "bb-topic") ?? null,
+    text: event.content,
+    files: event.tags.filter((t) => t[0] === "imeta").flatMap((t) => parseFile(t.slice(1)) ?? []),
+    createdAt: event.created_at * 1000,
+  };
+}
+
+export class BuzzClient {
+  readonly pubkey: string;
+  #key: Uint8Array;
+  #host: string;
+  #ws: WebSocket | null = null;
+  #acks = new Map<string, (ok: boolean, detail: string) => void>();
+  #subs = new Map<string, { backlog: NostrEvent[] | null; on: (events: NostrEvent[]) => void }>();
+  #messageSubs = 0;
+
+  constructor(host: string, secretKeyHex: string) {
+    this.#host = host;
+    this.#key = Uint8Array.from(Buffer.from(secretKeyHex, "hex"));
+    this.pubkey = getPublicKey(this.#key);
+  }
+
+  #sign(kind: number, tags: string[][], content = ""): NostrEvent {
+    return finalizeEvent({ kind, tags, content, created_at: now() }, this.#key);
+  }
+
+  /** Resolves once signed in. `closed` then settles with the reason the link ended. */
+  async connect(signal: AbortSignal): Promise<{ closed: Promise<string> }> {
+    const url = `wss://${this.#host}`;
+    const ws = new WebSocket(url, { handshakeTimeout: TIMEOUT_MS });
+    this.#ws = ws;
+    let silence: NodeJS.Timeout;
+    const alive = () => {
+      clearTimeout(silence);
+      silence = setTimeout(() => ws.terminate(), SILENCE_MS);
+    };
+    alive();
+    const abort = () => ws.terminate();
+    signal.addEventListener("abort", abort, { once: true });
+
+    let lastError = "connection lost";
+    const closed = new Promise<string>((resolve) => {
+      ws.on("error", (error) => (lastError = error.message));
+      ws.on("close", () => {
+        clearTimeout(silence);
+        signal.removeEventListener("abort", abort);
+        for (const ack of this.#acks.values()) ack(false, lastError);
+        this.#acks.clear();
+        resolve(lastError);
+      });
+    });
+    const signedIn = new Promise<void>((resolve, reject) => {
+      ws.on("ping", alive);
+      ws.on("message", (data) => {
+        alive();
+        const [type, a, b, c] = JSON.parse(String(data)) as [string, any, any, any];
+        if (type === "AUTH") {
+          const auth = this.#sign(KIND.auth, [["relay", url], ["challenge", a]]);
+          this.#send("AUTH", auth).then(() => resolve(), reject);
+        } else if (type === "OK") this.#acks.get(a)?.(b, c);
+        else if (type === "EVENT") this.#receive(a, b);
+        else if (type === "EOSE") this.#endOfBacklog(a);
+        else if (type === "CLOSED" && this.#subs.has(a)) {
+          // Without a subscription messages would go missing unnoticed; reconnecting repeats them.
+          lastError = b;
+          ws.terminate();
+        }
+      });
+    });
+    await Promise.race([
+      signedIn,
+      closed.then((reason) => Promise.reject(new Error(reason))),
+    ]).catch((error: unknown) => {
+      ws.terminate();
+      throw error;
+    });
+    return { closed };
+  }
+
+  close(): void {
+    this.#ws?.terminate();
+  }
+
+  #receive(sub: string, event: NostrEvent): void {
+    const entry = this.#subs.get(sub);
+    if (!entry || !verifyEvent(event)) return;
+    if (entry.backlog) entry.backlog.push(event);
+    else entry.on([event]);
+  }
+
+  #endOfBacklog(sub: string): void {
+    const entry = this.#subs.get(sub);
+    if (!entry?.backlog) return;
+    const events = entry.backlog.sort((a, b) => a.created_at - b.created_at);
+    entry.backlog = null;
+    if (events.length > 0) entry.on(events);
+  }
+
+  #send(verb: "AUTH" | "EVENT", event: NostrEvent): Promise<string> {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => settle(false, "Buzz did not answer in time"), TIMEOUT_MS);
+      const settle = (ok: boolean, detail: string) => {
+        clearTimeout(timer);
+        this.#acks.delete(event.id);
+        if (ok) resolve(detail);
+        else reject(new Error(detail));
+      };
+      this.#acks.set(event.id, settle);
+      this.#ws!.send(JSON.stringify([verb, event]), (error) => {
+        if (error) settle(false, error.message);
+      });
+    });
+  }
+
+  /** Stored events arrive as one batch, oldest first; live ones arrive one by one. */
+  #subscribe(id: string, filter: object, on: (events: NostrEvent[]) => void): void {
+    this.#subs.set(id, { backlog: [], on });
+    this.#ws!.send(JSON.stringify(["REQ", id, filter]));
+  }
+
+  watchMembers(on: (members: Member[]) => void): void {
+    this.#subscribe("members", { kinds: [KIND.members] }, (events) => {
+      const latest = events.at(-1)!;
+      on(
+        latest.tags
+          .filter((t) => t[0] === "member" && t[1])
+          .map((t) => ({ pubkey: t[1]!, role: t[2] ?? "member" })),
+      );
+    });
+  }
+
+  watchProfiles(on: (pubkey: string, name: string) => void): void {
+    this.#subscribe("profiles", { kinds: [KIND.profile] }, (events) => {
+      for (const event of events) {
+        try {
+          const name: unknown = JSON.parse(event.content).name;
+          if (typeof name === "string" && name.trim()) on(event.pubkey, name.trim().slice(0, 60));
+        } catch {
+          // Someone else's malformed profile: they stay listed by key.
+        }
+      }
+    });
+  }
+
+  watchInvitations(on: (channels: string[]) => void): void {
+    this.#subscribe(
+      "invitations",
+      { kinds: [KIND.addedToChannel], "#p": [this.pubkey] },
+      (events) => on(events.flatMap((event) => tag(event, "h") ?? [])),
+    );
+  }
+
+  /** One subscription for all channels, because the relay limits requests per second. */
+  watchMessages(channels: string[], on: (channel: string, messages: Incoming[]) => void): void {
+    const previous = `messages:${this.#messageSubs}`;
+    const next = `messages:${++this.#messageSubs}`;
+    this.#subscribe(next, { kinds: [KIND.message], "#h": channels }, (events) => {
+      const byChannel = new Map<string, Incoming[]>();
+      for (const event of events) {
+        const message = parseMessage(event);
+        const channel = tag(event, "h");
+        if (message && channel) byChannel.set(channel, [...(byChannel.get(channel) ?? []), message]);
+      }
+      for (const [channel, messages] of byChannel) on(channel, messages);
+    });
+    if (this.#subs.delete(previous)) this.#ws!.send(JSON.stringify(["CLOSE", previous]));
+  }
+
+  async publishProfile(name: string): Promise<void> {
+    await this.#send("EVENT", this.#sign(KIND.profile, [], JSON.stringify({ name })));
+  }
+
+  async createChannel(name: string, peer: string): Promise<string> {
+    const channel = randomUUID();
+    const channelTags = [
+      ["h", channel],
+      ["name", name.slice(0, 80)],
+      ["visibility", "private"],
+      ["channel_type", "stream"],
+    ];
+    await this.#send("EVENT", this.#sign(KIND.createChannel, channelTags));
+    const memberTags = [["h", channel], ["p", peer], ["role", "member"]];
+    await this.#send("EVENT", this.#sign(KIND.addMember, memberTags));
+    return channel;
+  }
+
+  async post(
+    channel: string,
+    message: { type: MessageType; text: string; topic?: string; files?: RemoteFile[] },
+  ): Promise<Incoming> {
+    const tags = [["h", channel], ["bb", message.type]];
+    if (message.topic) tags.push(["bb-topic", message.topic]);
+    for (const f of message.files ?? [])
+      tags.push([
+        "imeta", `url ${f.url}`, `m ${f.mime}`, `x ${f.sha256}`, `size ${f.size}`, `filename ${f.name}`,
+      ]);
+    const event = this.#sign(KIND.message, tags, message.text);
+    await this.#send("EVENT", event);
+    return parseMessage(event)!;
+  }
+
+  async #api(path: string, body: object): Promise<any> {
+    const url = `https://${this.#host}${path}`;
+    const json = JSON.stringify(body);
+    // Without a nonce, two equal requests in one second are one event, which the relay refuses as a replay.
+    const tags = [["u", url], ["method", "POST"], ["payload", sha256(json)], ["nonce", randomUUID()]];
+    const auth = this.#sign(KIND.http, tags);
+    const response = await fetch(url, {
+      method: "POST",
+      body: json,
+      headers: {
+        "content-type": "application/json",
+        authorization: `Nostr ${Buffer.from(JSON.stringify(auth)).toString("base64")}`,
+      },
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(result.error ?? `Buzz answered ${response.status}`);
+    return result;
+  }
+
+  async claimInvite(code: string): Promise<void> {
+    await this.#api("/api/invites/claim", { code });
+  }
+
+  /** A link that lets one person in, valid for three days. */
+  async createInvite(): Promise<string> {
+    return (await this.#api("/api/invites", { max_uses: 1, ttl_secs: 3 * 24 * 3600 })).url;
+  }
+
+  #fileAuth(verb: "upload" | "get", sha: string): string {
+    const tags = [["t", verb], ["x", sha], ["expiration", String(now() + 600)], ["server", this.#host]];
+    const event = this.#sign(KIND.blossom, tags, verb);
+    return `Nostr ${Buffer.from(JSON.stringify(event)).toString("base64url")}`;
+  }
+
+  async upload(name: string, data: Uint8Array<ArrayBuffer>): Promise<RemoteFile> {
+    const sha = sha256(data);
+    const response = await fetch(`https://${this.#host}/upload`, {
+      method: "PUT",
+      body: data,
+      headers: {
+        "content-type": "application/octet-stream",
+        "x-sha-256": sha,
+        authorization: this.#fileAuth("upload", sha),
+      },
+    });
+    if (!response.ok) throw new Error(`Upload of ${name} failed: ${(await response.text()).slice(0, 200)}`);
+    const blob = (await response.json()) as { url: string; type: string; size: number };
+    return { name: safeFileName(name), url: blob.url, mime: blob.type, size: blob.size, sha256: sha };
+  }
+
+  async download(file: RemoteFile): Promise<Buffer> {
+    if (new URL(file.url).host !== this.#host) throw new Error("the file is on another server");
+    const response = await fetch(file.url, {
+      headers: { authorization: this.#fileAuth("get", file.sha256) },
+    });
+    if (!response.ok) throw new Error(`download failed with ${response.status}`);
+    const data = Buffer.from(await response.arrayBuffer());
+    if (sha256(data) !== file.sha256) throw new Error("the file arrived damaged");
+    return data;
+  }
+}

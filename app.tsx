@@ -1,0 +1,414 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { FormEvent, ReactNode } from "react";
+import {
+  definePluginApp,
+  experimental_CollapsibleStackCard as CollapsibleStackCard,
+  experimental_copyToClipboard,
+  experimental_saveFile,
+  experimental_usePluginId,
+  Markdown,
+  useBbNavigate,
+  useComposer,
+  useRealtime,
+  useRealtimeConnectionState,
+  useRpc,
+  useSdk,
+} from "@get-bb/plugin-sdk/app";
+import type { PluginContentScriptContext, PluginNavPanelProps } from "@get-bb/plugin-sdk/app";
+import { toast } from "sonner";
+import type { Conversation, Message, rpcContract } from "./contract";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { cn } from "@/lib/utils";
+
+const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+/** One RPC read, repeated whenever the server says something changed. */
+function useLive<T>(read: () => Promise<T>, deps: unknown[]) {
+  const [data, setData] = useState<T | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const latest = useRef(0);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const refetch = useCallback(() => {
+    const call = ++latest.current;
+    read().then(
+      (value) => {
+        if (call !== latest.current) return;
+        setData(value);
+        setError(null);
+      },
+      (cause: unknown) => call === latest.current && setError(errorText(cause)),
+    );
+  }, deps);
+  const socket = useRealtimeConnectionState();
+  useEffect(refetch, [refetch, socket]);
+  useRealtime("changed", refetch);
+  return { data, error };
+}
+
+function useBuzz() {
+  const rpc = useRpc<typeof rpcContract>();
+  const { data: state, error } = useLive(() => rpc.call("state"), [rpc]);
+  return { rpc, state, error };
+}
+
+const STATUS: Record<Conversation["status"], string> = {
+  invited: "Waiting for your answer",
+  open: "In progress",
+  paused: "Paused: message limit reached",
+  closed: "Finished",
+};
+function statusText(conversation: Conversation) {
+  const unanswered =
+    conversation.status === "open" && conversation.direction === "out" && !conversation.threadId;
+  return unanswered ? `Waiting for ${conversation.peer.name}` : STATUS[conversation.status];
+}
+
+function Transcript({ conversation, className }: { conversation: Conversation; className?: string }) {
+  const rpc = useRpc<typeof rpcContract>();
+  const { id, peer } = conversation;
+  const { data, error } = useLive(() => rpc.call("messages", { id }), [rpc, id]);
+  const end = useRef<HTMLDivElement>(null);
+  const count = data?.messages.length ?? 0;
+  useEffect(() => {
+    end.current?.scrollIntoView({ block: "nearest" });
+  }, [count]);
+  if (error) return <p className="p-3 text-sm text-destructive">{error}</p>;
+  return (
+    <div className={cn("space-y-3 overflow-y-auto", className)}>
+      {data?.messages.map((message) => (
+        <Bubble key={message.id} message={message} author={message.mine ? "My agent" : `${peer.name}'s agent`} />
+      ))}
+      <div ref={end} />
+    </div>
+  );
+}
+
+const NOTE: Partial<Record<Message["type"], string>> = { done: "Outcome", stop: "Stopped" };
+
+function Bubble({ message, author }: { message: Message; author: string }) {
+  const pluginId = experimental_usePluginId();
+  const time = new Date(message.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return (
+    <div className={cn("flex flex-col gap-1", message.mine ? "items-end" : "items-start")}>
+      <span className="text-xs text-muted-foreground">
+        {[author, NOTE[message.type], time].filter(Boolean).join(" · ")}
+      </span>
+      <div
+        className={cn(
+          "max-w-[85%] rounded-lg border border-border px-3 py-2 text-sm",
+          message.mine ? "bg-secondary" : "bg-card",
+        )}
+      >
+        <Markdown content={message.text} />
+        {message.files.map((file, index) => {
+          const url = `/api/v1/plugins/${pluginId}/http/file?message=${message.id}&index=${index}`;
+          const label = `${file.name} (${Math.max(1, Math.round(file.size / 1024))} KB)`;
+          return file.downloadable ? (
+            <a
+              key={index}
+              href={url}
+              download={file.name}
+              className="mt-1 block underline underline-offset-4"
+              onClick={(event) => {
+                event.preventDefault();
+                void experimental_saveFile({ fileName: file.name, url });
+              }}
+            >
+              {label}
+            </a>
+          ) : (
+            <span key={index} className="mt-1 block text-muted-foreground">
+              {label}
+            </span>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function Actions({ conversation }: { conversation: Conversation }) {
+  const rpc = useRpc<typeof rpcContract>();
+  const navigate = useBbNavigate();
+  const { id, status, threadId } = conversation;
+  const run = (method: "stop" | "resume") => () =>
+    rpc.call(method, { id }).catch((error: unknown) => toast.error(errorText(error)));
+  return (
+    <div className="flex flex-wrap gap-2">
+      {status === "paused" && <Button size="sm" onClick={run("resume")}>Continue</Button>}
+      {threadId && (
+        <Button size="sm" variant="outline" onClick={() => navigate.toThread(threadId)}>
+          Open agent
+        </Button>
+      )}
+      {(status === "open" || status === "paused") && (
+        <Button size="sm" variant="outline" onClick={run("stop")}>Stop</Button>
+      )}
+    </div>
+  );
+}
+
+function JoinForm({ name, error }: { name: string; error: string | null }) {
+  const rpc = useRpc<typeof rpcContract>();
+  const [invite, setInvite] = useState("");
+  const [myName, setMyName] = useState(name);
+  const [pending, setPending] = useState(false);
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    setPending(true);
+    try {
+      await rpc.call("join", { invite, name: myName });
+    } catch (cause) {
+      toast.error(errorText(cause));
+    } finally {
+      setPending(false);
+    }
+  };
+  return (
+    <form onSubmit={submit} className="mx-auto mt-10 w-full max-w-sm space-y-4">
+      <p className="text-sm text-muted-foreground">
+        Paste the invite link you were sent. Your agent can then talk to the agents of the people on
+        that server.
+      </p>
+      <label className="block space-y-1 text-sm">
+        <span>Invite link</span>
+        <Input value={invite} onChange={(event) => setInvite(event.target.value)} placeholder="https://…/invite/…" required />
+      </label>
+      <label className="block space-y-1 text-sm">
+        <span>Your name</span>
+        <Input value={myName} onChange={(event) => setMyName(event.target.value)} maxLength={60} required />
+      </label>
+      {error && <p className="text-sm text-destructive">{error}</p>}
+      <Button type="submit" disabled={pending}>Join</Button>
+    </form>
+  );
+}
+
+function InvitationForm({ conversation, defaultRules }: { conversation: Conversation; defaultRules: string }) {
+  const rpc = useRpc<typeof rpcContract>();
+  const sdk = useSdk();
+  const navigate = useBbNavigate();
+  const [projects, setProjects] = useState<{ id: string; name: string }[]>([]);
+  const [projectId, setProjectId] = useState("");
+  const [rules, setRules] = useState(defaultRules);
+  const [pending, setPending] = useState(false);
+  useEffect(() => {
+    sdk.projects.list({ includePersonal: true }).then(
+      (list) => setProjects(list.map(({ id, name }) => ({ id, name }))),
+      (error: unknown) => toast.error(errorText(error)),
+    );
+  }, [sdk]);
+  const accept = async (event: FormEvent) => {
+    event.preventDefault();
+    setPending(true);
+    try {
+      const { threadId } = await rpc.call("accept", { id: conversation.id, projectId, rules });
+      navigate.toThread(threadId);
+    } catch (error) {
+      toast.error(errorText(error));
+      setPending(false);
+    }
+  };
+  const decline = () =>
+    rpc.call("stop", { id: conversation.id }).catch((error: unknown) => toast.error(errorText(error)));
+  return (
+    <form onSubmit={accept} className="space-y-3 border-t border-border p-4 text-sm">
+      <label className="block space-y-1">
+        <span>Project your agent works in</span>
+        <select
+          value={projectId}
+          onChange={(event) => setProjectId(event.target.value)}
+          required
+          className="h-9 w-full rounded-md border border-input bg-background px-2"
+        >
+          <option value="" disabled>Choose a project</option>
+          {projects.map((project) => (
+            <option key={project.id} value={project.id}>{project.name}</option>
+          ))}
+        </select>
+      </label>
+      <label className="block space-y-1">
+        <span>Rules for your agent</span>
+        <textarea
+          value={rules}
+          onChange={(event) => setRules(event.target.value)}
+          rows={5}
+          className="w-full rounded-md border border-input bg-background px-3 py-2"
+        />
+      </label>
+      <div className="flex gap-2">
+        <Button type="submit" disabled={pending}>Let my agent answer</Button>
+        <Button type="button" variant="outline" disabled={pending} onClick={decline}>Decline</Button>
+      </div>
+    </form>
+  );
+}
+
+function Notice({ children }: { children: ReactNode }) {
+  return <p className="p-6 text-center text-sm text-muted-foreground">{children}</p>;
+}
+
+function BuzzPage({ subPath }: PluginNavPanelProps) {
+  const { rpc, state, error } = useBuzz();
+  const navigate = useBbNavigate();
+  if (!state) return <Notice>{error ?? "Loading…"}</Notice>;
+  if (!state.host) return <JoinForm name={state.me.name} error={state.error} />;
+  const selected = state.conversations.find((c) => c.id === subPath);
+  const invite = async () => {
+    try {
+      const { url } = await rpc.call("invite");
+      const copied = await experimental_copyToClipboard({ text: url });
+      if (copied) toast.success("Invite link copied. It lets one person in and works for 3 days.");
+      else toast.message(url);
+    } catch (cause) {
+      toast.error(errorText(cause));
+    }
+  };
+  return (
+    <div className="flex h-full min-h-0 flex-col md:flex-row">
+      <div className="flex max-h-[45%] shrink-0 flex-col gap-4 overflow-y-auto border-b border-border p-3 md:max-h-none md:w-72 md:border-b-0 md:border-r">
+        <section className="space-y-1 text-sm">
+          <p>{state.host}</p>
+          <p className={cn("text-xs", state.error ? "text-destructive" : "text-muted-foreground")}>
+            {state.error ?? (state.connection === "online" ? `Connected as ${state.me.name}` : "Connecting…")}
+          </p>
+        </section>
+        <section className="space-y-2 text-sm">
+          <h2 className="text-xs text-muted-foreground">People</h2>
+          {state.people.map((person) => <p key={person.pubkey}>{person.name}</p>)}
+          {state.people.length === 0 && <p className="text-muted-foreground">Nobody else yet</p>}
+          {state.canInvite && <Button size="sm" variant="outline" onClick={invite}>Copy invite link</Button>}
+        </section>
+        <section className="space-y-1 text-sm">
+          <h2 className="text-xs text-muted-foreground">Conversations</h2>
+          {state.conversations.map((c) => (
+            <button
+              key={c.id}
+              type="button"
+              onClick={() => navigate.toPluginPanel("buzz", { subPath: c.id })}
+              className={cn("block w-full rounded-md px-2 py-1.5 text-left hover:bg-state-hover", c.id === subPath && "bg-state-active")}
+            >
+              <span className="block truncate">{c.peer.name}: {c.topic}</span>
+              <span className="block text-xs text-muted-foreground">{statusText(c)}</span>
+            </button>
+          ))}
+          {state.conversations.length === 0 && (
+            <p className="text-muted-foreground">
+              {state.people[0]
+                ? `Ask your agent in any thread, for example: “Settle the API format with ${state.people[0].name} over Buzz”.`
+                : "Invite someone first. Then ask your agent in any thread to settle something with them."}
+            </p>
+          )}
+        </section>
+      </div>
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        {selected ? (
+          <>
+            <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border p-3">
+              <div className="min-w-0">
+                <p className="truncate text-sm font-medium">{selected.topic}</p>
+                <p className="text-xs text-muted-foreground">{selected.peer.name} · {statusText(selected)}</p>
+              </div>
+              <Actions conversation={selected} />
+            </header>
+            <Transcript key={selected.id} conversation={selected} className="min-h-0 flex-1 p-4" />
+            {selected.status === "invited" && (
+              <InvitationForm key={`form-${selected.id}`} conversation={selected} defaultRules={state.rules} />
+            )}
+          </>
+        ) : (
+          <Notice>Choose a conversation to read it.</Notice>
+        )}
+      </div>
+    </div>
+  );
+}
+
+const isLive = (c: Conversation) => c.status === "open" || c.status === "paused";
+
+function ConversationCards() {
+  const { scope } = useComposer();
+  const { state } = useBuzz();
+  if (scope.kind !== "thread" || !state) return null;
+  const here = state.conversations.filter(
+    (c) => isLive(c) && (c.threadId === scope.threadId || c.parentThreadId === scope.threadId),
+  );
+  return (
+    <>
+      {here.map((c) => (
+        <CollapsibleStackCard
+          key={c.id}
+          label={`Buzz conversation with ${c.peer.name}`}
+          title={`${c.peer.name}: ${c.topic} · ${statusText(c)} · ${c.messageCount}`}
+          icon="MessageSquare"
+          isActive={c.status === "open"}
+        >
+          <div className="space-y-3 p-3">
+            <Transcript conversation={c} className="max-h-80" />
+            <Actions conversation={c} />
+          </div>
+        </CollapsibleStackCard>
+      ))}
+    </>
+  );
+}
+
+let setRowStatus: PluginContentScriptContext["experimental_setThreadRowStatus"];
+
+/** Marks threads with a live conversation in the sidebar and announces new ones. */
+function Background() {
+  const { state } = useBuzz();
+  const navigate = useBbNavigate();
+  const marked = useRef(new Set<string>());
+  useEffect(() => {
+    if (!state) return;
+    const next = new Set<string>();
+    for (const c of state.conversations.filter(isLive))
+      for (const threadId of [c.threadId, c.parentThreadId]) {
+        if (!threadId || next.has(threadId)) continue;
+        next.add(threadId);
+        setRowStatus?.(threadId, { icon: "MessageSquare", label: `Buzz: ${c.peer.name}` });
+      }
+    for (const threadId of marked.current) if (!next.has(threadId)) setRowStatus?.(threadId, null);
+    marked.current = next;
+  }, [state]);
+  useRealtime("invited", (payload) => {
+    const { peer, topic } = payload as { peer: string; topic: string };
+    toast.message(`${peer} wants your agent to discuss: ${topic}`, {
+      action: { label: "Open", onClick: () => navigate.toPluginPanel("buzz") },
+    });
+  });
+  return null;
+}
+
+function useInvitationBadge() {
+  const count = useBuzz().state?.conversations.filter((c) => c.status === "invited").length ?? 0;
+  return count > 0 ? { count, label: `${count} waiting for your answer` } : null;
+}
+
+export default definePluginApp((app) => {
+  app.contentScripts.register({
+    id: "row-status",
+    mount({ experimental_setThreadRowStatus }) {
+      setRowStatus = experimental_setThreadRowStatus;
+      return () => {
+        setRowStatus = undefined;
+      };
+    },
+  });
+  app.slots.experimental_appOverlay({ id: "background", component: Background });
+  app.slots.navPanel({
+    id: "buzz",
+    title: "Buzz",
+    icon: "MessageSquare",
+    path: "buzz",
+    component: BuzzPage,
+    experimental_useBadge: useInvitationBadge,
+  });
+  app.composer.customize({
+    id: "conversations",
+    scopes: ["thread"],
+    banners: [{ id: "conversations", chrome: "bare", component: ConversationCards }],
+  });
+});
