@@ -26,6 +26,8 @@ export type Incoming = {
   files: RemoteFile[];
   createdAt: number;
 };
+/** `picture` is a small image as a data URL; null when there is none. */
+export type Profile = { name: string; picture: string | null };
 export type Member = { pubkey: string; role: string };
 
 const TYPES: readonly string[] = ["start", "say", "done", "stop"];
@@ -42,6 +44,12 @@ export function parseInvite(text: string): { host: string; code: string | null }
   const url = new URL(text.includes("://") ? text : `https://${text}`);
   const code = /^\/invite\/([^/]+)$/.exec(url.pathname)?.[1] ?? null;
   return { host: url.host, code };
+}
+
+/** A picture that is safe to show: an embedded bitmap, never an address to load from. */
+export function parsePicture(value: unknown): string | null {
+  if (typeof value !== "string" || value.length > 40_000) return null;
+  return /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+=*$/.test(value) ? value : null;
 }
 
 /** A name that is safe as one path segment and that the relay accepts. */
@@ -196,12 +204,13 @@ export class BuzzClient {
     });
   }
 
-  watchProfiles(on: (pubkey: string, name: string) => void): void {
+  watchProfiles(on: (pubkey: string, profile: Profile) => void): void {
     this.#subscribe("profiles", { kinds: [KIND.profile] }, (events) => {
       for (const event of events) {
         try {
-          const name: unknown = JSON.parse(event.content).name;
-          if (typeof name === "string" && name.trim()) on(event.pubkey, name.trim().slice(0, 60));
+          const { name, picture } = JSON.parse(event.content) as Record<string, unknown>;
+          if (typeof name === "string" && name.trim())
+            on(event.pubkey, { name: name.trim().slice(0, 60), picture: parsePicture(picture) });
         } catch {
           // Someone else's malformed profile: they stay listed by key.
         }
@@ -233,8 +242,9 @@ export class BuzzClient {
     if (this.#subs.delete(previous)) this.#ws!.send(JSON.stringify(["CLOSE", previous]));
   }
 
-  async publishProfile(name: string): Promise<void> {
-    await this.#send("EVENT", this.#sign(KIND.profile, [], JSON.stringify({ name })));
+  async publishProfile({ name, picture }: Profile): Promise<void> {
+    const content = JSON.stringify(picture ? { name, picture } : { name });
+    await this.#send("EVENT", this.#sign(KIND.profile, [], content));
   }
 
   async createChannel(name: string, peer: string): Promise<string> {

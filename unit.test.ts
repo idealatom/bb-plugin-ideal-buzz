@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseInvite, safeFileName } from "./buzz.js";
+import { parseInvite, parsePicture, safeFileName } from "./buzz.js";
 import { fence } from "./prompts.js";
 
 describe("parseInvite", () => {
@@ -7,6 +7,15 @@ describe("parseInvite", () => {
     expect(parseInvite("https://buzz.example.com/invite/v2.abc")).toEqual({ host: "buzz.example.com", code: "v2.abc" }));
   it("reads a bare address", () =>
     expect(parseInvite("buzz.example.com")).toEqual({ host: "buzz.example.com", code: null }));
+});
+
+describe("parsePicture", () => {
+  it("accepts only small embedded bitmaps", () => {
+    expect(parsePicture("data:image/jpeg;base64,/9j/4AA=")).toBe("data:image/jpeg;base64,/9j/4AA=");
+    expect(parsePicture("https://example.com/me.png")).toBeNull();
+    expect(parsePicture("data:image/svg+xml;base64,PHN2Zz4=")).toBeNull();
+    expect(parsePicture(`data:image/png;base64,${"A".repeat(40_000)}`)).toBeNull();
+  });
 });
 
 describe("safeFileName", () => {

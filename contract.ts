@@ -3,6 +3,8 @@ import { z } from "zod";
 
 const person = z.object({ pubkey: z.string(), name: z.string() });
 
+export type Person = z.infer<typeof person>;
+
 const conversation = z.object({
   id: z.string(),
   peer: person,
@@ -34,20 +36,22 @@ export type Message = z.infer<typeof message>;
 const id = z.object({ id: z.string() }).strict();
 const ok = z.object({ ok: z.literal(true) });
 
+const state = z.object({
+  host: z.string().nullable(),
+  connection: z.enum(["offline", "connecting", "online"]),
+  error: z.string().nullable(),
+  me: person,
+  canInvite: z.boolean(),
+  people: z.array(person),
+  conversations: z.array(conversation),
+  rules: z.string(),
+  /** Pictures as data URLs, by pubkey; people without one are missing. */
+  pictures: z.record(z.string(), z.string()),
+});
+export type BuzzState = z.infer<typeof state>;
+
 export const rpcContract = defineRpcContract({
-  state: {
-    input: z.null(),
-    output: z.object({
-      host: z.string().nullable(),
-      connection: z.enum(["offline", "connecting", "online"]),
-      error: z.string().nullable(),
-      me: person,
-      canInvite: z.boolean(),
-      people: z.array(person),
-      conversations: z.array(conversation),
-      rules: z.string(),
-    }),
-  },
+  state: { input: z.null(), output: state },
   messages: { input: id, output: z.object({ messages: z.array(message) }) },
   join: {
     input: z
@@ -55,6 +59,7 @@ export const rpcContract = defineRpcContract({
       .strict(),
     output: ok,
   },
+  setPicture: { input: z.object({ picture: z.string().nullable() }).strict(), output: ok },
   invite: { input: z.null(), output: z.object({ url: z.string() }) },
   accept: {
     input: z.object({ id: z.string(), projectId: z.string(), rules: z.string().max(8000) }).strict(),

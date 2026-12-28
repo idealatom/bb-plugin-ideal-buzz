@@ -6,7 +6,7 @@ import { Readable } from "node:stream";
 import { createReadStream } from "node:fs";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
-import { BuzzClient, parseInvite, type Incoming, type Member } from "./buzz.js";
+import { BuzzClient, parseInvite, parsePicture, type Incoming, type Member, type Profile } from "./buzz.js";
 import { rpcContract, type Conversation } from "./contract.js";
 import { DEFAULT_RULES, fence, negotiatorPrompt, type PromptMessage } from "./prompts.js";
 import { Store, type ConversationRow, type MessageRow } from "./store.js";
@@ -50,7 +50,7 @@ export default async function plugin(bb: BbPluginApi) {
     await settings.experimental_set({ secretKey: randomBytes(32).toString("hex") });
 
   const store = new Store(bb.storage);
-  const names = new Map<string, string>();
+  const profiles = new Map<string, Profile>();
   let members: Member[] = [];
   let client: BuzzClient | null = null;
   let connection: "offline" | "connecting" | "online" = "offline";
@@ -59,11 +59,15 @@ export default async function plugin(bb: BbPluginApi) {
   let wake = () => {};
 
   const changed = () => bb.realtime.publish("changed", null);
-  const nameOf = (pubkey: string) => names.get(pubkey) ?? `${pubkey.slice(0, 8)}…`;
+  const nameOf = (pubkey: string) => profiles.get(pubkey)?.name ?? `${pubkey.slice(0, 8)}…`;
   const online = () => {
     if (!client || connection !== "online") throw new Error("Buzz is not connected right now");
     return client;
   };
+  const myProfile = async (): Promise<Profile> => ({
+    name: (await settings.get()).displayName,
+    picture: (await bb.storage.kv.get<string>("picture")) ?? null,
+  });
   const existing = (id: string) => {
     const row = store.conversation(id);
     if (!row) throw new Error("There is no such conversation");
@@ -225,7 +229,7 @@ export default async function plugin(bb: BbPluginApi) {
   }
 
   async function session(host: string, signal: AbortSignal): Promise<string> {
-    const { secretKey, displayName } = await settings.get();
+    const { secretKey } = await settings.get();
     const active = new BuzzClient(host, secretKey!);
     me = active.pubkey;
     client = active;
@@ -235,8 +239,8 @@ export default async function plugin(bb: BbPluginApi) {
       const { closed } = await active.connect(signal);
       connection = "online";
       connectionError = null;
-      active.watchProfiles((pubkey, name) => {
-        names.set(pubkey, name);
+      active.watchProfiles((pubkey, profile) => {
+        profiles.set(pubkey, profile);
         changed();
       });
       active.watchMembers((next) => {
@@ -248,7 +252,7 @@ export default async function plugin(bb: BbPluginApi) {
       active.watchInvitations((channels) =>
         watch(active, channels.filter((channel) => store.conversation(channel)?.status !== "closed")),
       );
-      await active.publishProfile(displayName);
+      await active.publishProfile(await myProfile());
       for (const row of store.conversations()) void pump(row.id);
       changed();
       return await closed;
@@ -448,7 +452,18 @@ export default async function plugin(bb: BbPluginApi) {
           .map((m) => ({ pubkey: m.pubkey, name: nameOf(m.pubkey) })),
         conversations: store.conversations().map(view),
         rules,
+        pictures: Object.fromEntries(
+          [...profiles].flatMap(([pubkey, { picture }]) => (picture ? [[pubkey, picture]] : [])),
+        ),
       };
+    },
+    async setPicture({ picture }) {
+      if (picture !== null && !parsePicture(picture)) throw new Error("This picture cannot be used");
+      const active = online();
+      if (picture) await bb.storage.kv.set("picture", picture);
+      else await bb.storage.kv.delete("picture");
+      await active.publishProfile(await myProfile());
+      return { ok: true as const };
     },
     messages({ id }) {
       return {

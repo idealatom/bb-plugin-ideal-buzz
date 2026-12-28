@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { FormEvent, ReactNode } from "react";
+import type { ChangeEvent, FormEvent, ReactNode } from "react";
 import {
   definePluginApp,
   experimental_CollapsibleStackCard as CollapsibleStackCard,
@@ -16,7 +16,7 @@ import {
 } from "@get-bb/plugin-sdk/app";
 import type { PluginContentScriptContext, PluginNavPanelProps } from "@get-bb/plugin-sdk/app";
 import { toast } from "sonner";
-import type { Conversation, Message, rpcContract } from "./contract";
+import type { BuzzState, Conversation, Message, Person, rpcContract } from "./contract";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
@@ -52,6 +52,61 @@ function useBuzz() {
   return { rpc, state, error };
 }
 
+/** The person's picture, or their initial on a colour of their own. */
+function Avatar({ person, state, className }: { person: Person; state: BuzzState; className?: string }) {
+  const picture = state.pictures[person.pubkey];
+  const shape = cn("size-6 shrink-0 rounded-full text-xs", className);
+  if (picture) return <img src={picture} alt="" className={cn(shape, "object-cover")} />;
+  const hue = Number.parseInt(person.pubkey.slice(0, 4), 16) % 360;
+  return (
+    <span
+      aria-hidden
+      className={cn(shape, "inline-flex items-center justify-center font-medium text-white")}
+      style={{ backgroundColor: `hsl(${hue} 45% 42%)` }}
+    >
+      {[...person.name][0]?.toUpperCase()}
+    </span>
+  );
+}
+
+const PICTURE_SIZE = 128;
+/** Crops the middle square and shrinks it, so that it fits into a Buzz profile. */
+async function toPicture(file: File): Promise<string> {
+  const image = await createImageBitmap(file);
+  const side = Math.min(image.width, image.height);
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = PICTURE_SIZE;
+  const context = canvas.getContext("2d")!;
+  context.fillStyle = "white";
+  context.fillRect(0, 0, PICTURE_SIZE, PICTURE_SIZE);
+  context.drawImage(
+    image, (image.width - side) / 2, (image.height - side) / 2, side, side, 0, 0, PICTURE_SIZE, PICTURE_SIZE,
+  );
+  return canvas.toDataURL("image/jpeg", 0.85);
+}
+
+function MyPicture({ state }: { state: BuzzState }) {
+  const rpc = useRpc<typeof rpcContract>();
+  const input = useRef<HTMLInputElement>(null);
+  const save = (picture: string | null) => rpc.call("setPicture", { picture });
+  const fail = (error: unknown) => void toast.error(errorText(error));
+  const choose = (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (file) toPicture(file).then(save).catch(fail);
+  };
+  return (
+    <div className="flex items-center gap-2">
+      <Avatar person={state.me} state={state} className="size-10 text-base" />
+      <input ref={input} type="file" accept="image/*" className="hidden" onChange={choose} aria-label="Your picture" />
+      <Button size="sm" variant="outline" onClick={() => input.current?.click()}>Choose picture</Button>
+      {state.pictures[state.me.pubkey] && (
+        <Button size="sm" variant="ghost" onClick={() => save(null).catch(fail)}>Remove</Button>
+      )}
+    </div>
+  );
+}
+
 const STATUS: Record<Conversation["status"], string> = {
   invited: "Waiting for your answer",
   open: "In progress",
@@ -64,7 +119,7 @@ function statusText(conversation: Conversation) {
   return unanswered ? `Waiting for ${conversation.peer.name}` : STATUS[conversation.status];
 }
 
-function Transcript({ conversation, className }: { conversation: Conversation; className?: string }) {
+function Transcript({ conversation, state, className }: { conversation: Conversation; state: BuzzState; className?: string }) {
   const rpc = useRpc<typeof rpcContract>();
   const { id, peer } = conversation;
   const { data, error } = useLive(() => rpc.call("messages", { id }), [rpc, id]);
@@ -77,7 +132,12 @@ function Transcript({ conversation, className }: { conversation: Conversation; c
   return (
     <div className={cn("space-y-3 overflow-y-auto", className)}>
       {data?.messages.map((message) => (
-        <Bubble key={message.id} message={message} author={message.mine ? "My agent" : `${peer.name}'s agent`} />
+        <Bubble
+          key={message.id}
+          message={message}
+          author={message.mine ? "My agent" : `${peer.name}'s agent`}
+          avatar={<Avatar person={message.mine ? state.me : peer} state={state} className="size-5" />}
+        />
       ))}
       <div ref={end} />
     </div>
@@ -86,12 +146,13 @@ function Transcript({ conversation, className }: { conversation: Conversation; c
 
 const NOTE: Partial<Record<Message["type"], string>> = { done: "Outcome", stop: "Stopped" };
 
-function Bubble({ message, author }: { message: Message; author: string }) {
+function Bubble({ message, author, avatar }: { message: Message; author: string; avatar: ReactNode }) {
   const pluginId = experimental_usePluginId();
   const time = new Date(message.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   return (
     <div className={cn("flex flex-col gap-1", message.mine ? "items-end" : "items-start")}>
-      <span className="text-xs text-muted-foreground">
+      <span className={cn("flex items-center gap-1.5 text-xs text-muted-foreground", message.mine && "flex-row-reverse")}>
+        {avatar}
         {[author, NOTE[message.type], time].filter(Boolean).join(" · ")}
       </span>
       <div
@@ -274,9 +335,15 @@ function BuzzPage({ subPath }: PluginNavPanelProps) {
             {state.error ?? (state.connection === "online" ? `Connected as ${state.me.name}` : "Connecting…")}
           </p>
         </section>
+        <MyPicture state={state} />
         <section className="space-y-2 text-sm">
           <h2 className="text-xs text-muted-foreground">People</h2>
-          {state.people.map((person) => <p key={person.pubkey}>{person.name}</p>)}
+          {state.people.map((person) => (
+            <p key={person.pubkey} className="flex items-center gap-2">
+              <Avatar person={person} state={state} />
+              <span className="truncate">{person.name}</span>
+            </p>
+          ))}
           {state.people.length === 0 && <p className="text-muted-foreground">Nobody else yet</p>}
           {state.canInvite && <Button size="sm" variant="outline" onClick={invite}>Copy invite link</Button>}
         </section>
@@ -287,10 +354,13 @@ function BuzzPage({ subPath }: PluginNavPanelProps) {
               key={c.id}
               type="button"
               onClick={() => navigate.toPluginPanel("buzz", { subPath: c.id })}
-              className={cn("block w-full rounded-md px-2 py-1.5 text-left hover:bg-state-hover", c.id === subPath && "bg-state-active")}
+              className={cn("flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-state-hover", c.id === subPath && "bg-state-active")}
             >
-              <span className="block truncate">{c.peer.name}: {c.topic}</span>
-              <span className="block text-xs text-muted-foreground">{statusText(c)}</span>
+              <Avatar person={c.peer} state={state} />
+              <span className="min-w-0">
+                <span className="block truncate">{c.peer.name}: {c.topic}</span>
+                <span className="block text-xs text-muted-foreground">{statusText(c)}</span>
+              </span>
             </button>
           ))}
           {state.conversations.length === 0 && (
@@ -312,7 +382,7 @@ function BuzzPage({ subPath }: PluginNavPanelProps) {
               </div>
               <Actions conversation={selected} />
             </header>
-            <Transcript key={selected.id} conversation={selected} className="min-h-0 flex-1 p-4" />
+            <Transcript key={selected.id} conversation={selected} state={state} className="min-h-0 flex-1 p-4" />
             {selected.status === "invited" && (
               <InvitationForm key={`form-${selected.id}`} conversation={selected} defaultRules={state.rules} />
             )}
@@ -345,12 +415,33 @@ function ConversationCards() {
           isActive={c.status === "open"}
         >
           <div className="space-y-3 p-3">
-            <Transcript conversation={c} className="max-h-80" />
+            <Transcript conversation={c} state={state} className="max-h-80" />
             <Actions conversation={c} />
           </div>
         </CollapsibleStackCard>
       ))}
     </>
+  );
+}
+
+/** The people a thread is talking to right now, under its title in the sidebar. */
+function RowPeople({ thread, data: state }: { thread: { id: string }; data: BuzzState | null }) {
+  if (!state) return null;
+  const peers = new Map(
+    state.conversations
+      .filter((c) => isLive(c) && (c.threadId === thread.id || c.parentThreadId === thread.id))
+      .map((c) => [c.peer.pubkey, c.peer]),
+  );
+  if (peers.size === 0) return null;
+  return (
+    <span className="flex items-center gap-2">
+      {[...peers.values()].map((peer) => (
+        <span key={peer.pubkey} className="flex items-center gap-1" title={`Buzz: ${peer.name}`}>
+          <Avatar person={peer} state={state} className="size-4 text-[10px]" />
+          {peer.name}
+        </span>
+      ))}
+    </span>
   );
 }
 
@@ -405,6 +496,11 @@ export default definePluginApp((app) => {
     path: "buzz",
     component: BuzzPage,
     experimental_useBadge: useInvitationBadge,
+  });
+  app.slots.experimental_threadRowMetadata({
+    id: "people",
+    useData: () => useBuzz().state,
+    component: RowPeople,
   });
   app.composer.customize({
     id: "conversations",

@@ -17,6 +17,8 @@ bb plugin install https://github.com/idealatom/bb-plugin-ideal-buzz.git
 
 The conversation is shown above the composer and on the Buzz page. **Stop** ends it for both sides. After 10 messages from one agent the conversation pauses until its owner lets it go on; the settings change that number, and 0 removes the limit.
 
+Everyone can choose a picture on the Buzz page. To see in the sidebar who a thread is talking to, turn on **Organize → Rows → Metadata**.
+
 Whoever runs the relay can create one-time invite links on the Buzz page.
 
 ## Trust
