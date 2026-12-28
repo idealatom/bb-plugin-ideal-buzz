@@ -17,6 +17,10 @@ export type ConversationRow = {
   /** Messages this bb's agent sent since its owner last let it go on. */
   sent: number;
   created_at: number;
+  /** The agent has something to answer; what it ends its turn with goes to the other side. */
+  busy: 0 | 1;
+  /** What the agent asked its owner, as JSON; the conversation waits for the answer. */
+  question: string | null;
 };
 export type StoredFile = RemoteFile & { path?: string };
 export type MessageRow = {
@@ -39,6 +43,8 @@ const MIGRATIONS = [
     seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, conversation_id TEXT NOT NULL,
     author TEXT NOT NULL, type TEXT NOT NULL, text TEXT NOT NULL, files TEXT NOT NULL,
     created_at INTEGER NOT NULL, handled INTEGER NOT NULL)`,
+  `ALTER TABLE conversations ADD COLUMN busy INTEGER NOT NULL DEFAULT 0`,
+  `ALTER TABLE conversations ADD COLUMN question TEXT`,
 ];
 
 export class Store {
@@ -61,11 +67,17 @@ export class Store {
       | undefined;
   }
 
+  conversationOfThread(threadId: string): ConversationRow | undefined {
+    return this.#db.prepare("SELECT * FROM conversations WHERE thread_id = ?").get(threadId) as
+      | ConversationRow
+      | undefined;
+  }
+
   addConversation(row: ConversationRow): void {
     this.#db
       .prepare(
         `INSERT INTO conversations VALUES (@id, @peer, @topic, @direction, @status, @rules, @notes,
-          @project_id, @parent_thread_id, @thread_id, @sent, @created_at)`,
+          @project_id, @parent_thread_id, @thread_id, @sent, @created_at, @busy, @question)`,
       )
       .run(row);
   }

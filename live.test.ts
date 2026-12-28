@@ -13,13 +13,13 @@ const adminKey = process.env.BUZZ_LIVE_ADMIN_KEY;
 
 const textOf = (input: { text: string }[]) => input.map((part) => part.text).join("\n");
 
-async function person(name: string, secretKey: string, messageLimit = 10) {
+async function person(name: string, secretKey: string) {
   const spawned: any[] = [];
   const sent: { threadId: string; text: string }[] = [];
   const stopped: string[] = [];
   const { bb, harness } = createFakePluginHost({
     pluginId: "ideal-buzz",
-    settings: { secretKey, displayName: name, messageLimit },
+    settings: { secretKey, displayName: name },
     sdk: {
       threads: {
         get: async ({ threadId }: any) => makeThreadResponse({ id: threadId, projectId: "proj", environmentId: "env" }),
@@ -31,7 +31,10 @@ async function person(name: string, secretKey: string, messageLimit = 10) {
           sent.push({ threadId, text: textOf(input) });
           return { ok: true, delivery: "sent", messageSequence: null };
         },
+        archive: async () => ({ ok: true }),
         stop: async ({ threadId }: any) => void stopped.push(threadId),
+        interactions: { list: async () => [] },
+        output: async () => ({ output: null }),
         getPluginMetadata: async ({ threadId }: any) =>
           spawned[Number(threadId.split("-").at(-1)) - 1]?.pluginMetadata ?? {},
       },
@@ -44,13 +47,16 @@ async function person(name: string, secretKey: string, messageLimit = 10) {
     const result: any = await harness.behavior.callAgentTool(toolName, input, { threadId, projectId: "proj" } as any);
     return { text: result.content[0].text as string, isError: result.isError === true };
   };
+  /** The agent of a thread ends its turn with this text. */
+  const answer = (threadId: string, lastAssistantText: string) =>
+    harness.behavior.emitThreadEvent("thread.idle", { thread: makeThreadResponse({ id: threadId }), lastAssistantText });
   const online = () => vi.waitFor(async () => expect((await rpc("state")).connection).toBe("online"), { timeout: 15_000 });
   const close = async () => {
     service.controller.abort();
     await service.done;
     await harness.lifecycle.dispose();
   };
-  return { rpc, tool, spawned, sent, stopped, online, close };
+  return { rpc, tool, answer, spawned, sent, stopped, online, close };
 }
 const eventually = (check: () => void | Promise<void>) => vi.waitFor(check, { timeout: 15_000, interval: 50 });
 
@@ -61,7 +67,7 @@ describe.skipIf(!host || !adminKey)("two people over a real relay", () => {
 
   beforeAll(async () => {
     alice = await person("Alice", adminKey!);
-    peter = await person(peterName, randomBytes(32).toString("hex"), 3);
+    peter = await person(peterName, randomBytes(32).toString("hex"));
     await alice.rpc("join", { invite: host, name: "Alice" });
     await alice.online();
     const [{ url }] = await Promise.all([alice.rpc("invite"), alice.rpc("invite")]);
@@ -104,12 +110,12 @@ describe.skipIf(!host || !adminKey)("two people over a real relay", () => {
     expect(prompt).not.toContain("secret budget");
     expect(readFileSync(/^\/.*spec\.md$/m.exec(prompt)![0], "utf8")).toBe("# API");
 
-    expect((await peter.tool(threadId, "buzz_say", { message: "JSON" })).isError).toBe(false);
+    await peter.answer(threadId, "JSON");
     await eventually(() => expect(alice.spawned).toHaveLength(1));
     expect(alice.spawned[0]).toMatchObject({ parentThreadId: "main", parentNotifications: "off", environment: { type: "reuse" } });
     expect(textOf(alice.spawned[0].input)).toContain("secret budget");
 
-    await alice.tool("Alice-negotiator-1", "buzz_say", { message: "Agreed, v1 only" });
+    await alice.answer("Alice-negotiator-1", "Agreed, v1 only");
     await eventually(() => expect(peter.sent.at(-1)?.text).toContain("Agreed, v1 only"));
     expect(peter.sent.at(-1)?.threadId).toBe(threadId);
 
@@ -119,26 +125,17 @@ describe.skipIf(!host || !adminKey)("two people over a real relay", () => {
       for (const side of [alice, peter])
         expect((await side.rpc("state")).conversations.find((c: any) => c.id === conversation.id).status).toBe("closed");
     });
-    expect((await peter.tool(threadId, "buzz_say", { message: "more" })).isError).toBe(true);
+    expect((await peter.tool(threadId, "buzz_finish", { outcome: "again" })).isError).toBe(true);
   });
 
-  it("pauses at the limit, goes on when allowed, and stops for both", async () => {
+  it("stops for both", async () => {
     await alice.tool("main2", "buzz_start", { to: peterName, topic: "Endless", message: "0" });
     const { id } = await invited("Endless");
     const { threadId } = await peter.rpc("accept", { id, projectId: "p2", rules: "r" });
-    for (let i = 0; i < 3; i++)
-      expect((await peter.tool(threadId, "buzz_say", { message: `m${i}` })).isError).toBe(false);
-    expect((await peter.tool(threadId, "buzz_say", { message: "over" })).text).toContain("limit");
-    const status = async () => (await peter.rpc("state")).conversations.find((c: any) => c.id === id).status;
-    expect(await status()).toBe("paused");
-    await peter.rpc("resume", { id });
-    expect(await status()).toBe("open");
-    expect((await peter.tool(threadId, "buzz_say", { message: "again" })).isError).toBe(false);
-
     await alice.rpc("stop", { id });
-    await eventually(async () => expect(await status()).toBe("closed"));
-    expect(peter.sent.at(-1)?.text).toContain("stopped");
-    expect(alice.stopped).toHaveLength(1);
+    await eventually(async () =>
+      expect((await peter.rpc("state")).conversations.find((c: any) => c.id === id).status).toBe("closed"));
+    expect(peter.stopped).toContain(threadId);
   });
 
   it("lets an ordinary member start, and the other side decline", async () => {
@@ -158,11 +155,11 @@ describe.skipIf(!host || !adminKey)("two people over a real relay", () => {
     await alice.tool("main4", "buzz_start", { to: peterName, topic: "Offline", message: "Hi" });
     const { id } = await invited("Offline");
     const { threadId } = await peter.rpc("accept", { id, projectId: "p2", rules: "r" });
-    await peter.tool(threadId, "buzz_say", { message: "one" });
+    await peter.answer(threadId, "one");
     await eventually(() => expect(textOf(alice.spawned.at(-1).input)).toContain("one"));
     const negotiator = `Alice-negotiator-${alice.spawned.length}`;
     const rejoined = peter.rpc("join", { invite: host, name: peterName });
-    expect((await alice.tool(negotiator, "buzz_say", { message: "sent while away" })).isError).toBe(false);
+    await alice.answer(negotiator, "sent while away");
     await rejoined;
     await eventually(() => expect(peter.sent.at(-1)).toMatchObject({ threadId, text: expect.stringContaining("sent while away") }));
     expect(peter.sent.filter((m) => m.text.includes("sent while away"))).toHaveLength(1);

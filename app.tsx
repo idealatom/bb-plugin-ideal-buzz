@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import type { ChangeEvent, FormEvent, ReactNode } from "react";
+import { useEffect, useRef, useState } from "react";
+import type { ChangeEvent, ComponentProps, FormEvent, ReactNode } from "react";
 import {
   definePluginApp,
   experimental_copyToClipboard,
@@ -12,7 +12,6 @@ import {
   experimental_useConversationOutline as useConversationOutline,
   experimental_useFixedTabTarget as useFixedTabTarget,
   experimental_useRpcQuery as useRpcQuery,
-  experimental_useSidebarThreads as useSidebarThreads,
   experimental_usePluginId,
   Markdown,
   useBbNavigate,
@@ -30,7 +29,7 @@ import type {
   PluginNavPanelProps,
 } from "@get-bb/plugin-sdk/app";
 import { toast } from "sonner";
-import { rpcContract, type BuzzState, type Conversation, type Message, type Person } from "./contract";
+import { rpcContract, type BuzzState, type Conversation, type Message, type Person, type Question } from "./contract";
 import { headings } from "./prompts";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
@@ -101,21 +100,13 @@ function MyPicture({ state }: { state: BuzzState }) {
   );
 }
 
-/** Threads whose agent waits for an answer from the user. */
-function useAsking(): ReadonlySet<string> {
-  const { threads } = useSidebarThreads();
-  return useMemo(
-    () => new Set(threads.filter((thread) => thread.hasPendingInteraction).map((thread) => thread.id)),
-    [threads],
-  );
-}
-
 type Status = { text: string; icon: string; needsMe?: true };
-function statusOf(c: Conversation, asking: ReadonlySet<string>): Status {
+function statusOf(c: Conversation): Status {
   if (c.status === "closed") return { text: "Finished", icon: "Check" };
   if (c.status === "invited") return { text: "Answer the invitation", icon: "MessageSquare", needsMe: true };
   if (c.status === "paused") return { text: "Paused: message limit reached", icon: "Pause", needsMe: true };
-  if (c.threadId && asking.has(c.threadId)) return { text: "Your agent has a question", icon: "MessageSquare", needsMe: true };
+  if (c.question) return { text: "Your agent has a question", icon: "MessageSquare", needsMe: true };
+  if (c.trouble) return { text: c.trouble === "failure" ? "Your agent failed" : "Your agent needs your approval", icon: "MessageSquare", needsMe: true };
   if (c.waiting) return { text: `Waiting for ${c.peer.name}`, icon: "Clock" };
   return { text: "Your agent is answering", icon: "Spinner" };
 }
@@ -141,6 +132,28 @@ function StatusLine({ status }: { status: Status }) {
       <StatusMark status={status} />
       <span className="truncate">{status.text}</span>
     </span>
+  );
+}
+
+function ConversationItem({ conversation: c, state, selected, trailing, ...button }: {
+  conversation: Conversation;
+  state: BuzzState;
+  selected?: boolean;
+  trailing?: ReactNode;
+} & ComponentProps<"button">) {
+  return (
+    <button
+      type="button"
+      {...button}
+      className={cn("flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-state-hover", selected && "bg-state-active")}
+    >
+      <Avatar person={c.peer} state={state} />
+      <span className="min-w-0 flex-1">
+        <span className="block truncate">{c.peer.name}: {c.topic}</span>
+        <StatusLine status={statusOf(c)} />
+      </span>
+      {trailing}
+    </button>
   );
 }
 
@@ -172,9 +185,19 @@ const NOTE: Partial<Record<Message["type"], string>> = { done: "Outcome", stop: 
 
 function Bubble({ message, author, avatar }: { message: Message; author: string; avatar: ReactNode }) {
   const pluginId = experimental_usePluginId();
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const timer = setTimeout(() => setCopied(false), 1500);
+    return () => clearTimeout(timer);
+  }, [copied]);
+  const copy = async () => {
+    if (await experimental_copyToClipboard({ text: message.text })) setCopied(true);
+    else toast.error("The message could not be copied");
+  };
   const time = new Date(message.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   return (
-    <div className={cn("flex flex-col gap-1", message.mine ? "items-end" : "items-start")}>
+    <div className={cn("group flex flex-col gap-1", message.mine ? "items-end" : "items-start")}>
       <span className={cn("flex items-center gap-1.5 text-xs text-muted-foreground", message.mine && "flex-row-reverse")}>
         {avatar}
         {[author, NOTE[message.type], time].filter(Boolean).join(" · ")}
@@ -209,6 +232,51 @@ function Bubble({ message, author, avatar }: { message: Message; author: string;
           );
         })}
       </div>
+      <button
+        type="button"
+        title="Copy as Markdown"
+        aria-label="Copy as Markdown"
+        onClick={copy}
+        className="cursor-pointer rounded p-1 text-muted-foreground opacity-0 hover:bg-state-hover hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100"
+      >
+        <Icon name={copied ? "Check" : "Copy"} className="size-3" />
+      </button>
+    </div>
+  );
+}
+
+/** The agent's question to its owner, with ready answers and a field for another one. */
+function QuestionForm({ id, question }: { id: string; question: Question }) {
+  const rpc = useRpc<typeof rpcContract>();
+  const [own, setOwn] = useState("");
+  const [pending, setPending] = useState(false);
+  const answer = async (text: string) => {
+    setPending(true);
+    try {
+      await rpc.call("answer", { id, text });
+    } catch (error) {
+      toast.error(errorText(error));
+      setPending(false);
+    }
+  };
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    void answer(own);
+  };
+  return (
+    <div className="space-y-2 p-3 text-sm text-foreground">
+      <div className="max-h-60 overflow-y-auto"><Markdown content={question.text} /></div>
+      {question.options.length > 0 && (
+        <div className="flex flex-wrap gap-2">
+          {question.options.map((option) => (
+            <Button key={option} size="sm" variant="outline" disabled={pending} onClick={() => answer(option)}>{option}</Button>
+          ))}
+        </div>
+      )}
+      <form onSubmit={submit} className="flex gap-2">
+        <Input value={own} onChange={(event) => setOwn(event.target.value)} placeholder="Your answer" aria-label="Your answer" />
+        <Button type="submit" size="sm" disabled={pending || !own.trim()}>Answer</Button>
+      </form>
     </div>
   );
 }
@@ -217,20 +285,15 @@ function Bubble({ message, author, avatar }: { message: Message; author: string;
 function Actions({ conversation, here }: { conversation: Conversation; here?: string }) {
   const rpc = useRpc<typeof rpcContract>();
   const navigate = useBbNavigate();
-  const asking = useAsking();
-  const { id, status, threadId } = conversation;
+  const { id, status, threadId, trouble } = conversation;
   const run = (method: "stop" | "resume") => () =>
     rpc.call(method, { id }).catch((error: unknown) => toast.error(errorText(error)));
   return (
     <div className="flex flex-wrap gap-2">
       {status === "paused" && <Button size="sm" onClick={run("resume")}>Continue</Button>}
       {threadId && threadId !== here && (
-        <Button
-          size="sm"
-          variant={status === "open" && asking.has(threadId) ? "default" : "outline"}
-          onClick={() => navigate.toThread(threadId)}
-        >
-          {status === "open" && asking.has(threadId) ? "Answer my agent" : "Go to my agent's thread"}
+        <Button size="sm" variant={trouble ? "default" : "outline"} onClick={() => navigate.toThread(threadId)}>
+          {trouble ? "Open my agent" : "See how my agent works"}
         </Button>
       )}
       {(status === "open" || status === "paused") && (
@@ -279,7 +342,6 @@ function JoinForm({ name, error }: { name: string; error: string | null }) {
 function InvitationForm({ conversation, defaultRules }: { conversation: Conversation; defaultRules: string }) {
   const rpc = useRpc<typeof rpcContract>();
   const sdk = useSdk();
-  const navigate = useBbNavigate();
   const [projects, setProjects] = useState<{ id: string; name: string }[]>([]);
   const [projectId, setProjectId] = useState("");
   const [rules, setRules] = useState(defaultRules);
@@ -294,8 +356,7 @@ function InvitationForm({ conversation, defaultRules }: { conversation: Conversa
     event.preventDefault();
     setPending(true);
     try {
-      const { threadId } = await rpc.call("accept", { id: conversation.id, projectId, rules });
-      navigate.toThread(threadId);
+      await rpc.call("accept", { id: conversation.id, projectId, rules });
     } catch (error) {
       toast.error(errorText(error));
       setPending(false);
@@ -340,18 +401,29 @@ function Notice({ children }: { children: ReactNode }) {
   return <p className="p-6 text-center text-sm text-muted-foreground">{children}</p>;
 }
 
-function ConversationView({ conversation, state, here }: { conversation: Conversation; state: BuzzState; here?: string }) {
-  const status = statusOf(conversation, useAsking());
+/** `titled` is off where a list above already names the conversation. */
+function ConversationView({ conversation, state, here, titled = true }: {
+  conversation: Conversation;
+  state: BuzzState;
+  here?: string;
+  titled?: boolean;
+}) {
   return (
     <>
       <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border p-3">
-        <div className="min-w-0">
-          <p className="truncate text-sm font-medium">{conversation.topic}</p>
-          <StatusLine status={status} />
-        </div>
+        {titled && (
+          <div className="min-w-0">
+            <p className="truncate text-sm font-medium">{conversation.topic}</p>
+            <StatusLine status={statusOf(conversation)} />
+          </div>
+        )}
         <Actions conversation={conversation} here={here} />
       </header>
       <Transcript key={conversation.id} conversation={conversation} state={state} className="min-h-0 flex-1 p-4" />
+      {/* In a thread the line above the composer asks it. */}
+      {!here && conversation.question && (
+        <div className="border-t border-border"><QuestionForm id={conversation.id} question={conversation.question} /></div>
+      )}
     </>
   );
 }
@@ -359,13 +431,12 @@ function ConversationView({ conversation, state, here }: { conversation: Convers
 function BuzzPage({ subPath }: PluginNavPanelProps) {
   const { rpc, state, error } = useBuzz();
   const navigate = useBbNavigate();
-  const asking = useAsking();
   const [filter, setFilter] = useState<Filter>("All");
   if (!state) return <Notice>{error ?? "Loading…"}</Notice>;
   if (!state.host) return <JoinForm name={state.me.name} error={state.error} />;
   const selected = state.conversations.find((c) => c.id === subPath);
   const listed = state.conversations
-    .map((conversation) => ({ conversation, status: statusOf(conversation, asking) }))
+    .map((conversation) => ({ conversation, status: statusOf(conversation) }))
     .sort((a, b) => Number(b.status.needsMe ?? false) - Number(a.status.needsMe ?? false));
   const matching = (name: Filter) => listed.filter((item) => FILTERS[name](item.conversation, item.status));
   const shown = matching(filter);
@@ -421,19 +492,14 @@ function BuzzPage({ subPath }: PluginNavPanelProps) {
             </div>
           )}
           {listed.length > 0 && shown.length === 0 && <p className="px-2 text-muted-foreground">Nothing here</p>}
-          {shown.map(({ conversation: c, status }) => (
-            <button
+          {shown.map(({ conversation: c }) => (
+            <ConversationItem
               key={c.id}
-              type="button"
+              conversation={c}
+              state={state}
+              selected={c.id === subPath}
               onClick={() => navigate.toPluginPanel("buzz", { subPath: c.id })}
-              className={cn("flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-state-hover", c.id === subPath && "bg-state-active")}
-            >
-              <Avatar person={c.peer} state={state} />
-              <span className="min-w-0">
-                <span className="block truncate">{c.peer.name}: {c.topic}</span>
-                <StatusLine status={status} />
-              </span>
-            </button>
+            />
           ))}
           {state.conversations.length === 0 && (
             <p className="text-muted-foreground">
@@ -476,6 +542,7 @@ function ThreadTab({ threadId }: ExperimentalThreadTabProps) {
   const { state, error } = useBuzz();
   const target = useFixedTabTarget<string>(THREAD_TAB);
   const [chosen, setChosen] = useState<string | null>(null);
+  const [listOpen, setListOpen] = useState(false);
   useEffect(() => {
     if (target) setChosen(target.target);
   }, [target]);
@@ -486,16 +553,34 @@ function ThreadTab({ threadId }: ExperimentalThreadTabProps) {
   return (
     <div className="flex h-full min-h-0 flex-col">
       {here.length > 1 && (
-        <select
-          aria-label="Conversation"
-          value={selected.id}
-          onChange={(event) => setChosen(event.target.value)}
-          className="m-3 mb-0 h-9 rounded-md border border-input bg-background px-2 text-sm"
-        >
-          {here.map((c) => <option key={c.id} value={c.id}>{c.peer.name}: {c.topic}</option>)}
-        </select>
+        <div className="shrink-0 border-b border-border p-1 text-sm">
+          <ConversationItem
+            conversation={selected}
+            state={state}
+            aria-expanded={listOpen}
+            title="Choose a conversation"
+            trailing={<Icon name={listOpen ? "ChevronUp" : "ChevronDown"} className="size-4 shrink-0 text-muted-foreground" />}
+            onClick={() => setListOpen(!listOpen)}
+          />
+          {listOpen && (
+            <div className="mt-1 max-h-72 overflow-y-auto border-t border-border pt-1">
+              {here.map((c) => (
+                <ConversationItem
+                  key={c.id}
+                  conversation={c}
+                  state={state}
+                  selected={c.id === selected.id}
+                  onClick={() => {
+                    setChosen(c.id);
+                    setListOpen(false);
+                  }}
+                />
+              ))}
+            </div>
+          )}
+        </div>
       )}
-      <ConversationView conversation={selected} state={state} here={threadId} />
+      <ConversationView conversation={selected} state={state} here={threadId} titled={here.length === 1} />
     </div>
   );
 }
@@ -504,7 +589,6 @@ function ThreadTab({ threadId }: ExperimentalThreadTabProps) {
 function ThreadSection({ threadId }: ExperimentalThreadContextCardProps) {
   const { state } = useBuzz();
   const panel = useAppPanel();
-  const asking = useAsking();
   const here = ofThread(state, threadId);
   if (!state || here.length === 0) return null;
   return (
@@ -517,8 +601,8 @@ function ThreadSection({ threadId }: ExperimentalThreadContextCardProps) {
             <ThreadContextCardRow
               leading={<Avatar person={c.peer} state={state} className="size-4 text-[10px]" />}
               label={`${c.peer.name}: ${c.topic}`}
-              title={statusOf(c, asking).text}
-              trailing={<StatusMark status={statusOf(c, asking)} />}
+              title={statusOf(c).text}
+              trailing={<StatusMark status={statusOf(c)} />}
               onClick={() => panel.openTab({ tab: THREAD_TAB, target: c.id })}
             />
           </li>
@@ -535,7 +619,6 @@ function RunningConversations() {
   const { scope } = useComposer();
   const { rpc, state } = useBuzz();
   const panel = useAppPanel();
-  const asking = useAsking();
   if (scope.kind !== "thread" || !state) return null;
   return (
     <>
@@ -543,27 +626,30 @@ function RunningConversations() {
         // The same look as bb's own lines above the composer.
         <section
           key={c.id}
-          className="flex items-center gap-0.5 overflow-hidden rounded-lg border border-border bg-surface-raised-solid p-1 text-xs text-muted-foreground"
+          className="overflow-hidden rounded-lg border border-border bg-surface-raised-solid text-xs text-muted-foreground"
         >
-          <button
-            type="button"
-            title="Show the conversation in the side panel"
-            onClick={() => panel.openTab({ tab: THREAD_TAB, target: c.id })}
-            className="flex min-h-6 min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded px-2 py-1 text-left hover:bg-state-hover"
-          >
-            <Avatar person={c.peer} state={state} className="size-4 text-[10px]" />
-            <span className="min-w-0 truncate text-foreground">{c.peer.name}: {c.topic}</span>
-            <StatusLine status={statusOf(c, asking)} />
-            <span className="ml-auto shrink-0">{c.messageCount} messages</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => rpc.call("stop", { id: c.id }).catch((error: unknown) => toast.error(errorText(error)))}
-            className="flex min-h-6 shrink-0 cursor-pointer items-center gap-1 rounded px-2 py-1 hover:bg-state-hover hover:text-foreground"
-          >
-            <Icon name="Square" className="size-3" />
-            Stop
-          </button>
+          <div className="flex items-center gap-0.5 p-1">
+            <button
+              type="button"
+              title="Show the conversation in the side panel"
+              onClick={() => panel.openTab({ tab: THREAD_TAB, target: c.id })}
+              className="flex min-h-6 min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded px-2 py-1 text-left hover:bg-state-hover"
+            >
+              <Avatar person={c.peer} state={state} className="size-4 text-[10px]" />
+              <span className="min-w-0 truncate text-foreground">{c.peer.name}: {c.topic}</span>
+              <StatusLine status={statusOf(c)} />
+              <span className="ml-auto shrink-0">{c.messageCount} messages</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => rpc.call("stop", { id: c.id }).catch((error: unknown) => toast.error(errorText(error)))}
+              className="flex min-h-6 shrink-0 cursor-pointer items-center gap-1 rounded px-2 py-1 hover:bg-state-hover hover:text-foreground"
+            >
+              <Icon name="Square" className="size-3" />
+              Stop
+            </button>
+          </div>
+          {c.question && <QuestionForm id={c.id} question={c.question} />}
         </section>
       ))}
     </>
@@ -644,9 +730,9 @@ function Background() {
     for (const threadId of marked.current) if (!next.has(threadId)) setRowStatus?.(threadId, null);
     marked.current = next;
   }, [state]);
-  useRealtime("invited", (payload) => {
-    const { id, peer, topic } = payload as { id: string; peer: string; topic: string };
-    toast.message(`${peer} wants your agent to discuss: ${topic}`, {
+  useRealtime("notice", (payload) => {
+    const { id, message } = payload as { id: string; message: string };
+    toast.message(message, {
       duration: 30_000,
       action: { label: "Open", onClick: () => navigate.toPluginPanel("buzz", { subPath: id }) },
     });
@@ -656,8 +742,7 @@ function Background() {
 
 function useAttentionBadge() {
   const { state } = useBuzz();
-  const asking = useAsking();
-  const count = state?.conversations.filter((c) => statusOf(c, asking).needsMe).length ?? 0;
+  const count = state?.conversations.filter((c) => statusOf(c).needsMe).length ?? 0;
   return count > 0 ? { count, label: `${count} waiting for your answer` } : null;
 }
 

@@ -13,7 +13,7 @@ bb plugin install https://github.com/idealatom/bb-plugin-ideal-buzz.git
 1. Open **Buzz** in the sidebar, paste an invite link and enter your name.
 2. In any thread, ask your agent: "Agree the API format with Peter".
 3. Peter sees an invitation on their Buzz page, picks a project and rules, and accepts.
-4. A separate agent on each side holds the conversation. It asks its owner when a decision is needed. The outcome arrives in the thread that started it.
+4. A separate agent on each side holds the conversation in the background. When it needs a decision, its question appears above the composer of the thread that started the conversation, or on the Buzz page if the other side started it. The outcome arrives in the same place.
 
 The conversation is shown in the **Buzz** tab of the thread's side panel and on the Buzz page. While it runs, a line above the composer opens that tab. **Stop** ends it for both sides. After 10 messages from one agent the conversation pauses until its owner lets it go on; the settings change that number, and 0 removes the limit.
 

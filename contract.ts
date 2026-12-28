@@ -5,6 +5,9 @@ const person = z.object({ pubkey: z.string(), name: z.string() });
 
 export type Person = z.infer<typeof person>;
 
+const question = z.object({ text: z.string(), options: z.array(z.string()) });
+export type Question = z.infer<typeof question>;
+
 const conversation = z.object({
   id: z.string(),
   peer: person,
@@ -18,6 +21,10 @@ const conversation = z.object({
   parentThreadId: z.string().nullable(),
   /** This side wrote last, so the other one has to answer. */
   waiting: z.boolean(),
+  /** What the agent wants to know from its owner before it goes on. */
+  question: question.nullable(),
+  /** The agent cannot go on: it needs an approval in its thread, or its turn failed. */
+  trouble: z.enum(["approval", "failure"]).nullable(),
   messageCount: z.number(),
   updatedAt: z.number(),
 });
@@ -69,4 +76,5 @@ export const rpcContract = defineRpcContract({
   },
   stop: { input: id, output: ok },
   resume: { input: id, output: ok },
+  answer: { input: z.object({ id: z.string(), text: z.string().trim().min(1).max(8000) }).strict(), output: ok },
 });
