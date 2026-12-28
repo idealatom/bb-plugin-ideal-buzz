@@ -8,7 +8,7 @@ import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { BuzzClient, parseInvite, parsePicture, type Incoming, type Member, type Profile } from "./buzz.js";
 import { rpcContract, type Conversation } from "./contract.js";
-import { DEFAULT_RULES, fence, negotiatorPrompt, type PromptMessage } from "./prompts.js";
+import { DEFAULT_RULES, fence, negotiatorPrompt, type Part, type PromptMessage } from "./prompts.js";
 import { Store, type ConversationRow, type MessageRow } from "./store.js";
 
 export { rpcContract };
@@ -87,12 +87,17 @@ export default async function plugin(bb: BbPluginApi) {
 
   // ---- Talking to threads ----
 
-  const send = (threadId: string, message: string) =>
-    bb.sdk.threads.send({
-      threadId,
-      mode: "auto",
-      input: [{ type: "text", text: message, mentions: [] }],
-    });
+  const toInput = (parts: Part[]) =>
+    parts.map(({ text, hidden }, index) => ({
+      type: "text" as const,
+      // bb shows the visible parts as one text with nothing in between.
+      text: !hidden && parts.slice(index + 1).some((part) => !part.hidden) ? `${text}\n\n` : text,
+      mentions: [],
+      ...(hidden ? { visibility: "agent-only" as const } : {}),
+    }));
+  const send = (threadId: string, parts: Part[]) =>
+    bb.sdk.threads.send({ threadId, mode: "auto", input: toInput(parts) });
+  const TELL_USER: Part = { text: "Tell the user the outcome.", hidden: true };
 
   /** Saves attached files where the agent can open them and returns lines that name them. */
   async function fetchFiles(row: MessageRow): Promise<string[]> {
@@ -130,7 +135,7 @@ export default async function plugin(bb: BbPluginApi) {
       // The result reaches the parent through buzz_finish; single turns must not wake it.
       ...(parent ? { parentThreadId: parent.id, providerId: parent.providerId, parentNotifications: "off" } : {}),
       pluginMetadata: { conversationId: row.id },
-      prompt: negotiatorPrompt({
+      input: toInput(negotiatorPrompt({
         me: (await settings.get()).displayName,
         peer: nameOf(row.peer),
         topic: row.topic,
@@ -138,7 +143,7 @@ export default async function plugin(bb: BbPluginApi) {
         notes: row.notes,
         opening: opening?.text ?? null,
         messages,
-      }),
+      })),
     });
     store.update(row.id, { thread_id: thread.id });
   }
@@ -160,9 +165,9 @@ export default async function plugin(bb: BbPluginApi) {
       const target = row.parent_thread_id ?? row.thread_id;
       const headline =
         ending.type === "done"
-          ? `The Buzz conversation with ${nameOf(row.peer)} about "${row.topic}" is finished. Tell the user the outcome.`
-          : `${nameOf(row.peer)} stopped the Buzz conversation about "${row.topic}". Tell the user.`;
-      if (target) await send(target, `${headline}\n\n${fence(nameOf(row.peer), messages)}`);
+          ? `The Buzz conversation with ${nameOf(row.peer)} about "${row.topic}" is finished.`
+          : `${nameOf(row.peer)} stopped the Buzz conversation about "${row.topic}".`;
+      if (target) await send(target, [{ text: headline }, TELL_USER, ...fence(nameOf(row.peer), messages)]);
       store.update(id, { status: "closed" });
     } else if (row.thread_id) await send(row.thread_id, fence(nameOf(row.peer), messages));
     else await startNegotiator(row, messages);
@@ -404,10 +409,11 @@ export default async function plugin(bb: BbPluginApi) {
         store.update(row.id, { status: "closed" });
         changed();
         if (!row.parent_thread_id) return text("Finished. Tell the user the outcome.");
-        await send(
-          row.parent_thread_id,
-          `The Buzz conversation with ${nameOf(row.peer)} about "${row.topic}" is finished. Tell the user the outcome.\n\n${outcome}`,
-        );
+        await send(row.parent_thread_id, [
+          { text: `The Buzz conversation with ${nameOf(row.peer)} about "${row.topic}" is finished.` },
+          TELL_USER,
+          { text: outcome },
+        ]);
         return text("Finished, and the user has been told. End your turn.");
       } catch (error) {
         return failure(error);
@@ -518,7 +524,7 @@ export default async function plugin(bb: BbPluginApi) {
       store.update(id, { status: "open", sent: 0 });
       const waiting = store.messages(id).some((m) => !m.handled);
       if (waiting) await pump(id);
-      else if (row.thread_id) await send(row.thread_id, "The owner lets you go on. Continue the conversation.");
+      else if (row.thread_id) await send(row.thread_id, [{ text: "The owner lets you go on. Continue the conversation." }]);
       changed();
       return { ok: true as const };
     },

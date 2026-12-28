@@ -4,7 +4,12 @@ import {
   definePluginApp,
   experimental_CollapsibleStackCard as CollapsibleStackCard,
   experimental_copyToClipboard,
+  experimental_InfoSection as InfoSection,
   experimental_saveFile,
+  experimental_THREAD_INFO_SECTION_GROUPS as SECTION_GROUPS,
+  experimental_ThreadContextCardRow as ThreadContextCardRow,
+  experimental_useAppPanel as useAppPanel,
+  experimental_useFixedTabTarget as useFixedTabTarget,
   experimental_usePluginId,
   Markdown,
   useBbNavigate,
@@ -14,7 +19,13 @@ import {
   useRpc,
   useSdk,
 } from "@get-bb/plugin-sdk/app";
-import type { PluginContentScriptContext, PluginNavPanelProps } from "@get-bb/plugin-sdk/app";
+import type {
+  ExperimentalThreadContextCardProps,
+  ExperimentalThreadTabProps,
+  JsonValue,
+  PluginContentScriptContext,
+  PluginNavPanelProps,
+} from "@get-bb/plugin-sdk/app";
 import { toast } from "sonner";
 import type { BuzzState, Conversation, Message, Person, rpcContract } from "./contract";
 import { Button } from "@/components/ui/button";
@@ -310,6 +321,21 @@ function Notice({ children }: { children: ReactNode }) {
   return <p className="p-6 text-center text-sm text-muted-foreground">{children}</p>;
 }
 
+function ConversationView({ conversation, state }: { conversation: Conversation; state: BuzzState }) {
+  return (
+    <>
+      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border p-3">
+        <div className="min-w-0">
+          <p className="truncate text-sm font-medium">{conversation.topic}</p>
+          <p className="text-xs text-muted-foreground">{conversation.peer.name} · {statusText(conversation)}</p>
+        </div>
+        <Actions conversation={conversation} />
+      </header>
+      <Transcript key={conversation.id} conversation={conversation} state={state} className="min-h-0 flex-1 p-4" />
+    </>
+  );
+}
+
 function BuzzPage({ subPath }: PluginNavPanelProps) {
   const { rpc, state, error } = useBuzz();
   const navigate = useBbNavigate();
@@ -375,14 +401,7 @@ function BuzzPage({ subPath }: PluginNavPanelProps) {
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         {selected ? (
           <>
-            <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border p-3">
-              <div className="min-w-0">
-                <p className="truncate text-sm font-medium">{selected.topic}</p>
-                <p className="text-xs text-muted-foreground">{selected.peer.name} · {statusText(selected)}</p>
-              </div>
-              <Actions conversation={selected} />
-            </header>
-            <Transcript key={selected.id} conversation={selected} state={state} className="min-h-0 flex-1 p-4" />
+            <ConversationView conversation={selected} state={state} />
             {selected.status === "invited" && (
               <InvitationForm key={`form-${selected.id}`} conversation={selected} defaultRules={state.rules} />
             )}
@@ -395,15 +414,76 @@ function BuzzPage({ subPath }: PluginNavPanelProps) {
   );
 }
 
+/** Every conversation a thread asked for or holds, the newest first. */
+const ofThread = (state: BuzzState | null, threadId: string) =>
+  state?.conversations.filter((c) => c.threadId === threadId || c.parentThreadId === threadId) ?? [];
+
+/** The conversation in the thread's side panel; its target is the id of the one to show. */
+const THREAD_TAB = {
+  id: "conversation",
+  context: { kind: "thread" },
+  availability: "fixed",
+  experimental_target: { validate: (value: JsonValue): value is string => typeof value === "string" },
+} as const;
+
+function ThreadTab({ threadId }: ExperimentalThreadTabProps) {
+  const { state, error } = useBuzz();
+  const target = useFixedTabTarget<string>(THREAD_TAB);
+  const [chosen, setChosen] = useState<string | null>(null);
+  useEffect(() => {
+    if (target) setChosen(target.target);
+  }, [target]);
+  if (!state) return <Notice>{error ?? "Loading…"}</Notice>;
+  const here = ofThread(state, threadId);
+  const selected = here.find((c) => c.id === chosen) ?? here[0];
+  if (!selected) return <Notice>This thread has no Buzz conversation.</Notice>;
+  return (
+    <div className="flex h-full min-h-0 flex-col">
+      {here.length > 1 && (
+        <select
+          aria-label="Conversation"
+          value={selected.id}
+          onChange={(event) => setChosen(event.target.value)}
+          className="m-3 mb-0 h-9 rounded-md border border-input bg-background px-2 text-sm"
+        >
+          {here.map((c) => <option key={c.id} value={c.id}>{c.peer.name}: {c.topic}</option>)}
+        </select>
+      )}
+      <ConversationView conversation={selected} state={state} />
+    </div>
+  );
+}
+
+/** The thread's conversations in the card beside the transcript, also after they ended. */
+function ThreadSection({ threadId }: ExperimentalThreadContextCardProps) {
+  const { state } = useBuzz();
+  const panel = useAppPanel();
+  const here = ofThread(state, threadId);
+  if (!state || here.length === 0) return null;
+  return (
+    <InfoSection label="Buzz" count={here.length}>
+      {here.map((c) => (
+        <ThreadContextCardRow
+          key={c.id}
+          leading={<Avatar person={c.peer} state={state} className="size-4 text-[10px]" />}
+          label={`${c.peer.name}: ${c.topic}`}
+          title={statusText(c)}
+          trailing={c.messageCount}
+          onClick={() => panel.openTab({ tab: THREAD_TAB, target: c.id })}
+        />
+      ))}
+    </InfoSection>
+  );
+}
+
 const isLive = (c: Conversation) => c.status === "open" || c.status === "paused";
 
 function ConversationCards() {
   const { scope } = useComposer();
   const { state } = useBuzz();
+  const panel = useAppPanel();
   if (scope.kind !== "thread" || !state) return null;
-  const here = state.conversations.filter(
-    (c) => isLive(c) && (c.threadId === scope.threadId || c.parentThreadId === scope.threadId),
-  );
+  const here = ofThread(state, scope.threadId).filter(isLive);
   return (
     <>
       {here.map((c) => (
@@ -416,7 +496,12 @@ function ConversationCards() {
         >
           <div className="space-y-3 p-3">
             <Transcript conversation={c} state={state} className="max-h-80" />
-            <Actions conversation={c} />
+            <div className="flex flex-wrap gap-2">
+              <Button size="sm" variant="outline" onClick={() => panel.openTab({ tab: THREAD_TAB, target: c.id })}>
+                Open in side panel
+              </Button>
+              <Actions conversation={c} />
+            </div>
           </div>
         </CollapsibleStackCard>
       ))}
@@ -424,14 +509,10 @@ function ConversationCards() {
   );
 }
 
-/** The people a thread is talking to right now, under its title in the sidebar. */
+/** The people a thread talks or talked to, under its title in the sidebar. */
 function RowPeople({ thread, data: state }: { thread: { id: string }; data: BuzzState | null }) {
   if (!state) return null;
-  const peers = new Map(
-    state.conversations
-      .filter((c) => isLive(c) && (c.threadId === thread.id || c.parentThreadId === thread.id))
-      .map((c) => [c.peer.pubkey, c.peer]),
-  );
+  const peers = new Map(ofThread(state, thread.id).map((c) => [c.peer.pubkey, c.peer]));
   if (peers.size === 0) return null;
   return (
     <span className="flex items-center gap-2">
@@ -496,6 +577,20 @@ export default definePluginApp((app) => {
     path: "buzz",
     component: BuzzPage,
     experimental_useBadge: useInvitationBadge,
+  });
+  app.slots.experimental_tab({
+    ...THREAD_TAB,
+    title: "Buzz",
+    icon: "MessageSquare",
+    layout: "flush",
+    useVisible: ({ threadId }) => ofThread(useBuzz().state, threadId).length > 0,
+    component: ThreadTab,
+  });
+  app.slots.experimental_threadContextItem({
+    id: "conversations",
+    title: "Buzz conversations",
+    group: SECTION_GROUPS.related,
+    card: { section: ThreadSection },
   });
   app.slots.experimental_threadRowMetadata({
     id: "people",

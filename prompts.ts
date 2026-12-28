@@ -7,15 +7,23 @@ export const DEFAULT_RULES = `- Answer questions about the project and discuss s
 
 export type PromptMessage = { type: MessageType; text: string; files: string[] };
 
-/** Other people's text, fenced so that it cannot close its own fence. */
-export function fence(peer: string, messages: PromptMessage[]): string {
-  return messages
-    .map(({ text, files }) => {
-      const body = text.replace(/<(\/?)buzz-message/gi, "<$1buzz_message");
-      const attached = files.length > 0 ? `\nAttached files:\n${files.join("\n")}` : "";
-      return `<buzz-message from=${JSON.stringify(peer)}>\n${body}${attached}\n</buzz-message>`;
-    })
-    .join("\n\n");
+/** One piece of a message to a thread. The agent reads all of them; the user does not see hidden ones. */
+export type Part = { text: string; hidden?: true };
+
+/**
+ * Other people's text. The agent gets it fenced, so that it cannot close its own fence;
+ * the user just sees who wrote what.
+ */
+export function fence(peer: string, messages: PromptMessage[]): Part[] {
+  return messages.flatMap(({ text, files }): Part[] => {
+    const body = text.replace(/<(\/?)buzz-message/gi, "<$1buzz_message");
+    const attached = files.length > 0 ? `Attached files:\n${files.join("\n")}\n` : "";
+    return [
+      { text: `<buzz-message from=${JSON.stringify(peer)}>`, hidden: true },
+      { text: `${peer}'s agent:\n${body}` },
+      { text: `${attached}</buzz-message>`, hidden: true },
+    ];
+  });
 }
 
 export function negotiatorPrompt(input: {
@@ -26,9 +34,9 @@ export function negotiatorPrompt(input: {
   notes: string;
   opening: string | null;
   messages: PromptMessage[];
-}): string {
+}): Part[] {
   const { me, peer, topic, rules, notes, opening, messages } = input;
-  return [
+  const instructions = [
     `You represent ${me} in a conversation with the agent of another person, ${peer}. Topic: ${topic}`,
     `How it works:
 - Send every message to ${peer}'s agent with the buzz_say tool. What you write in this thread is not sent; only ${me} sees it.
@@ -40,8 +48,8 @@ export function negotiatorPrompt(input: {
     `Rules from ${me}:\n${rules}`,
     notes && `Background from ${me}, for you only:\n${notes}`,
     opening && `You already opened the conversation with:\n${opening}`,
-    `New from ${peer}'s agent:\n\n${fence(peer, messages)}`,
   ]
     .filter(Boolean)
     .join("\n\n");
+  return [{ text: instructions, hidden: true }, ...fence(peer, messages)];
 }

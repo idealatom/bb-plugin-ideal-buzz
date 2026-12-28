@@ -11,6 +11,8 @@ import plugin from "./server.js";
 const host = process.env.BUZZ_LIVE_HOST;
 const adminKey = process.env.BUZZ_LIVE_ADMIN_KEY;
 
+const textOf = (input: { text: string }[]) => input.map((part) => part.text).join("\n");
+
 async function person(name: string, secretKey: string, messageLimit = 10) {
   const spawned: any[] = [];
   const sent: { threadId: string; text: string }[] = [];
@@ -26,7 +28,7 @@ async function person(name: string, secretKey: string, messageLimit = 10) {
           return makeThreadResponse({ id: `${name}-negotiator-${spawned.length}` });
         },
         send: async ({ threadId, input }: any) => {
-          sent.push({ threadId, text: input[0].text });
+          sent.push({ threadId, text: textOf(input) });
           return { ok: true, delivery: "sent", messageSequence: null };
         },
         stop: async ({ threadId }: any) => void stopped.push(threadId),
@@ -96,7 +98,7 @@ describe.skipIf(!host || !adminKey)("two people over a real relay", () => {
 
     const { threadId } = await peter.rpc("accept", { id: conversation.id, projectId: "p2", rules: "Be brief" });
     expect(threadId).toBe(`${peterName}-negotiator-1`);
-    const prompt: string = peter.spawned[0].prompt;
+    const prompt = textOf(peter.spawned[0].input);
     expect(prompt).toContain("JSON or XML?");
     expect(prompt).toContain("Be brief");
     expect(prompt).not.toContain("secret budget");
@@ -105,7 +107,7 @@ describe.skipIf(!host || !adminKey)("two people over a real relay", () => {
     expect((await peter.tool(threadId, "buzz_say", { message: "JSON" })).isError).toBe(false);
     await eventually(() => expect(alice.spawned).toHaveLength(1));
     expect(alice.spawned[0]).toMatchObject({ parentThreadId: "main", parentNotifications: "off", environment: { type: "reuse" } });
-    expect(alice.spawned[0].prompt).toContain("secret budget");
+    expect(textOf(alice.spawned[0].input)).toContain("secret budget");
 
     await alice.tool("Alice-negotiator-1", "buzz_say", { message: "Agreed, v1 only" });
     await eventually(() => expect(peter.sent.at(-1)?.text).toContain("Agreed, v1 only"));
@@ -157,7 +159,7 @@ describe.skipIf(!host || !adminKey)("two people over a real relay", () => {
     const { id } = await invited("Offline");
     const { threadId } = await peter.rpc("accept", { id, projectId: "p2", rules: "r" });
     await peter.tool(threadId, "buzz_say", { message: "one" });
-    await eventually(() => expect(alice.spawned.at(-1).prompt).toContain("one"));
+    await eventually(() => expect(textOf(alice.spawned.at(-1).input)).toContain("one"));
     const negotiator = `Alice-negotiator-${alice.spawned.length}`;
     const rejoined = peter.rpc("join", { invite: host, name: peterName });
     expect((await alice.tool(negotiator, "buzz_say", { message: "sent while away" })).isError).toBe(false);
