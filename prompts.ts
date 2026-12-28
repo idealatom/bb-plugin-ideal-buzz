@@ -11,16 +11,29 @@ export type PromptMessage = { type: MessageType; text: string; files: string[] }
 export type Part = { text: string; hidden?: true };
 
 /**
+ * The first paragraph of every message the plugin puts into a thread. bb shows such messages as
+ * the user's own, so the app finds them by this line and shows their real author instead.
+ */
+export const headings = (peer: string, topic: string) => ({
+  said: `Buzz · ${peer}'s agent`,
+  finished: `Buzz · ${peer}'s agent finished “${topic}”`,
+  stopped: `Buzz · ${peer} stopped “${topic}”`,
+  finishedByMe: `Buzz · My agent finished “${topic}”`,
+});
+
+/**
  * Other people's text. The agent gets it fenced, so that it cannot close its own fence;
  * the user just sees who wrote what.
  */
-export function fence(peer: string, messages: PromptMessage[]): Part[] {
-  return messages.flatMap(({ text, files }): Part[] => {
+export function fence(peer: string, topic: string, messages: PromptMessage[]): Part[] {
+  const { said, finished, stopped } = headings(peer, topic);
+  return messages.flatMap(({ type, text, files }): Part[] => {
     const body = text.replace(/<(\/?)buzz-message/gi, "<$1buzz_message");
+    const heading = type === "done" ? finished : type === "stop" ? stopped : said;
     const attached = files.length > 0 ? `Attached files:\n${files.join("\n")}\n` : "";
     return [
       { text: `<buzz-message from=${JSON.stringify(peer)}>`, hidden: true },
-      { text: `${peer}'s agent:\n${body}` },
+      { text: `${heading}\n\n${body}` },
       { text: `${attached}</buzz-message>`, hidden: true },
     ];
   });
@@ -51,5 +64,5 @@ export function negotiatorPrompt(input: {
   ]
     .filter(Boolean)
     .join("\n\n");
-  return [{ text: instructions, hidden: true }, ...fence(peer, messages)];
+  return [{ text: instructions, hidden: true }, ...fence(peer, topic, messages)];
 }

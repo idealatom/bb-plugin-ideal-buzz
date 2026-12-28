@@ -16,6 +16,8 @@ const conversation = z.object({
   threadId: z.string().nullable(),
   /** The thread that asked for the conversation and gets its result. */
   parentThreadId: z.string().nullable(),
+  /** This side wrote last, so the other one has to answer. */
+  waiting: z.boolean(),
   messageCount: z.number(),
   updatedAt: z.number(),
 });
@@ -51,8 +53,8 @@ const state = z.object({
 export type BuzzState = z.infer<typeof state>;
 
 export const rpcContract = defineRpcContract({
-  state: { input: z.null(), output: state },
-  messages: { input: id, output: z.object({ messages: z.array(message) }) },
+  state: { input: z.null(), output: state, tags: () => ["buzz"] },
+  messages: { input: id, output: z.object({ messages: z.array(message) }), tags: () => ["buzz"] },
   join: {
     input: z
       .object({ invite: z.string().trim().min(1), name: z.string().trim().min(1).max(60) })

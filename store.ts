@@ -114,9 +114,13 @@ export class Store {
     for (const id of ids) statement.run(id);
   }
 
-  activity(id: string): { count: number; updatedAt: number | null } {
+  activity(id: string): { count: number; updatedAt: number | null; lastAuthor: string | null } {
     return this.#db
-      .prepare("SELECT count(*) AS count, max(created_at) AS updatedAt FROM messages WHERE conversation_id = ?")
-      .get(id) as { count: number; updatedAt: number | null };
+      .prepare(
+        `SELECT count(*) AS count, max(created_at) AS updatedAt,
+          (SELECT author FROM messages WHERE conversation_id = @id ORDER BY seq DESC LIMIT 1) AS lastAuthor
+         FROM messages WHERE conversation_id = @id`,
+      )
+      .get({ id }) as { count: number; updatedAt: number | null; lastAuthor: string | null };
   }
 }
