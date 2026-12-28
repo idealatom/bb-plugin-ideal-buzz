@@ -32,6 +32,7 @@ import { toast } from "sonner";
 import { rpcContract, type BuzzState, type Conversation, type Message, type Person, type Question } from "./contract";
 import { headings } from "./prompts";
 import { Button } from "@/components/ui/button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Icon } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
@@ -135,7 +136,19 @@ function StatusLine({ status }: { status: Status }) {
   );
 }
 
-function ConversationItem({ conversation: c, state, selected, trailing, ...button }: {
+function ConversationSummary({ conversation: c, state }: { conversation: Conversation; state: BuzzState }) {
+  return (
+    <>
+      <Avatar person={c.peer} state={state} />
+      <span className="min-w-0 flex-1">
+        <span className="block truncate">{c.peer.name}: {c.topic}</span>
+        <StatusLine status={statusOf(c)} />
+      </span>
+    </>
+  );
+}
+
+function ConversationItem({ conversation, state, selected, trailing, ...button }: {
   conversation: Conversation;
   state: BuzzState;
   selected?: boolean;
@@ -147,11 +160,7 @@ function ConversationItem({ conversation: c, state, selected, trailing, ...butto
       {...button}
       className={cn("flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-state-hover", selected && "bg-state-active")}
     >
-      <Avatar person={c.peer} state={state} />
-      <span className="min-w-0 flex-1">
-        <span className="block truncate">{c.peer.name}: {c.topic}</span>
-        <StatusLine status={statusOf(c)} />
-      </span>
+      <ConversationSummary conversation={conversation} state={state} />
       {trailing}
     </button>
   );
@@ -542,7 +551,6 @@ function ThreadTab({ threadId }: ExperimentalThreadTabProps) {
   const { state, error } = useBuzz();
   const target = useFixedTabTarget<string>(THREAD_TAB);
   const [chosen, setChosen] = useState<string | null>(null);
-  const [listOpen, setListOpen] = useState(false);
   useEffect(() => {
     if (target) setChosen(target.target);
   }, [target]);
@@ -554,30 +562,23 @@ function ThreadTab({ threadId }: ExperimentalThreadTabProps) {
     <div className="flex h-full min-h-0 flex-col">
       {here.length > 1 && (
         <div className="shrink-0 border-b border-border p-1 text-sm">
-          <ConversationItem
-            conversation={selected}
-            state={state}
-            aria-expanded={listOpen}
-            title="Choose a conversation"
-            trailing={<Icon name={listOpen ? "ChevronUp" : "ChevronDown"} className="size-4 shrink-0 text-muted-foreground" />}
-            onClick={() => setListOpen(!listOpen)}
-          />
-          {listOpen && (
-            <div className="mt-1 max-h-72 overflow-y-auto border-t border-border pt-1">
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <ConversationItem
+                conversation={selected}
+                state={state}
+                title="Choose a conversation"
+                trailing={<Icon name="ChevronDown" className="size-4 shrink-0 text-muted-foreground" />}
+              />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start" className="max-h-96 w-(--radix-dropdown-menu-trigger-width) overflow-y-auto">
               {here.map((c) => (
-                <ConversationItem
-                  key={c.id}
-                  conversation={c}
-                  state={state}
-                  selected={c.id === selected.id}
-                  onClick={() => {
-                    setChosen(c.id);
-                    setListOpen(false);
-                  }}
-                />
+                <DropdownMenuItem key={c.id} onSelect={() => setChosen(c.id)} className={cn(c.id === selected.id && "bg-state-active")}>
+                  <ConversationSummary conversation={c} state={state} />
+                </DropdownMenuItem>
               ))}
-            </div>
-          )}
+            </DropdownMenuContent>
+          </DropdownMenu>
         </div>
       )}
       <ConversationView conversation={selected} state={state} here={threadId} titled={here.length === 1} />

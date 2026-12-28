@@ -1,4 +1,4 @@
-import { defineRpcContract } from "@get-bb/plugin-sdk";
+import type { PluginRpcContract } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 
 const person = z.object({ pubkey: z.string(), name: z.string() });
@@ -59,7 +59,8 @@ const state = z.object({
 });
 export type BuzzState = z.infer<typeof state>;
 
-export const rpcContract = defineRpcContract({
+// Not `defineRpcContract`: the app imports this file, and an installed plugin has no SDK to bundle it from.
+export const rpcContract = {
   state: { input: z.null(), output: state, tags: () => ["buzz"] },
   messages: { input: id, output: z.object({ messages: z.array(message) }), tags: () => ["buzz"] },
   join: {
@@ -77,4 +78,4 @@ export const rpcContract = defineRpcContract({
   stop: { input: id, output: ok },
   resume: { input: id, output: ok },
   answer: { input: z.object({ id: z.string(), text: z.string().trim().min(1).max(8000) }).strict(), output: ok },
-});
+} satisfies PluginRpcContract;

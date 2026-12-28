@@ -1,11 +1,13 @@
 // How a conversation moves between the relay and the agent's thread. The relay is a fake.
+import { fileURLToPath } from "node:url";
 import { createFakePluginHost, makeThreadResponse } from "@get-bb/plugin-sdk/testing";
 import { expect, it, vi } from "vitest";
 import plugin from "./server.js";
 
 const relay = vi.hoisted(() => ({
   count: 0,
-  posted: [] as { type: string; text: string }[],
+  posted: [] as { type: string; text: string; files?: unknown[] }[],
+  online: true,
   deliver: (_messages: unknown[]) => {},
 }));
 const incoming = (author: string, type: string, text: string) =>
@@ -26,7 +28,9 @@ vi.mock("./buzz.js", async (original) => ({
       relay.deliver([incoming("peter", "start", "Hi")]);
     }
     async publishProfile() {}
+    upload = async (name: string) => ({ name, size: 1, sha256: "0", url: "u" });
     async post(_: string, message: { type: string; text: string }) {
+      if (!relay.online) throw new Error("offline");
       relay.posted.push(message);
       return incoming("me", message.type, message.text);
     }
@@ -47,6 +51,8 @@ async function conversation(settings: Record<string, unknown> = {}) {
       threads: {
         spawn,
         list: async () => [thread],
+        get: async () => makeThreadResponse({ id: "agent", status: "idle" }),
+        output: async () => ({ output: "Written while offline" }),
         send: async ({ input }: any) => {
           handed.push(input.map((part: any) => part.text).join("\n"));
           return { ok: true, delivery: "sent", messageSequence: null };
@@ -60,7 +66,7 @@ async function conversation(settings: Record<string, unknown> = {}) {
   });
   await bb.storage.kv.set("host", "buzz.example.com");
   await plugin(bb);
-  const service = harness.behavior.runService("buzz");
+  let service = harness.behavior.runService("buzz");
   const rpc = (method: string, input: unknown = null) => harness.behavior.callRpc(method, input) as Promise<any>;
   const status = async () => (await rpc("state")).conversations[0]?.status;
   const settled = () => new Promise((resolve) => setTimeout(resolve, 20));
@@ -79,6 +85,14 @@ async function conversation(settings: Record<string, unknown> = {}) {
     },
     ask: (question: string, options: string[]) =>
       harness.behavior.callAgentTool("buzz_ask", { question, options }, { threadId: "agent", projectId: "p" } as any),
+    attach: (file: string) =>
+      harness.behavior.callAgentTool("buzz_attach", { files: [file] }, { threadId: "agent", projectId: "p" } as any),
+    reconnect: async () => {
+      service.controller.abort();
+      await settled();
+      service = harness.behavior.runService("buzz");
+      await settled();
+    },
     finish: () =>
       harness.behavior.callAgentTool("buzz_finish", { outcome: "Agreed" }, { threadId: "agent", projectId: "p" } as any),
     close: async () => {
@@ -176,13 +190,41 @@ it("never pauses when the limit is 0", async () => {
   await c.close();
 });
 
-it.each(["me", "peter"])("puts the agent away when %s ends the conversation", async (who) => {
+it("puts the agent away when the other side ends the conversation", async () => {
   const c = await conversation();
-  if (who === "me") await c.finish();
-  else await c.peter("done", "Agreed");
+  await c.peter("done", "Agreed");
   expect(await c.status()).toBe("closed");
   expect(c.archived).toEqual(["agent"]);
+  await c.close();
+});
+
+it("lets an agent that finished end its turn before it is put away", async () => {
+  const c = await conversation();
+  await c.finish();
+  expect(await c.status()).toBe("closed");
+  expect(c.archived).toEqual([]);
   await c.answer("Bye");
-  expect(said()).toEqual(who === "me" ? ["Agreed"] : []);
+  expect(c.archived).toEqual(["agent"]);
+  expect(said()).toEqual(["Agreed"]);
+  await c.close();
+});
+
+it.each(["reply", "outcome"])("sends attached files with the %s", async (kind) => {
+  const c = await conversation();
+  await c.attach(fileURLToPath(import.meta.url));
+  if (kind === "reply") await c.answer("Here it is");
+  else await c.finish();
+  expect(relay.posted[0]!.files).toMatchObject([{ name: "turns.test.ts" }]);
+  await c.close();
+});
+
+it("sends an answer written while the relay was away once it is back", async () => {
+  const c = await conversation();
+  relay.online = false;
+  await c.answer("Written while offline");
+  expect(said()).toEqual([]);
+  relay.online = true;
+  await c.reconnect();
+  expect(said()).toEqual(["Written while offline"]);
   await c.close();
 });

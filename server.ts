@@ -174,7 +174,8 @@ export default async function plugin(bb: BbPluginApi) {
       if (row.parent_thread_id)
         await send(row.parent_thread_id, [...fence(nameOf(row.peer), row.topic, messages), TELL_USER]);
       else notify(id, `${nameOf(row.peer)} ${ending.type === "done" ? "finished" : "stopped"}: ${row.topic}`);
-      await close(row);
+      close(id);
+      await dismiss(row.thread_id);
     } else if (row.thread_id) {
       await send(row.thread_id, fence(nameOf(row.peer), row.topic, messages));
       store.update(id, { busy: 1 });
@@ -182,13 +183,15 @@ export default async function plugin(bb: BbPluginApi) {
     store.markHandled(fresh.map((m) => m.id));
   }
 
-  /** Ends a conversation on this side and puts its agent away. */
-  async function close(row: ConversationRow): Promise<void> {
-    store.update(row.id, { status: "closed", busy: 0, question: null });
-    attachments.delete(row.id);
-    if (!row.thread_id) return;
-    await bb.sdk.threads.archive({ threadId: row.thread_id });
-    await bb.sdk.threads.stop({ threadId: row.thread_id });
+  function close(id: string): void {
+    store.update(id, { status: "closed", busy: 0, question: null });
+    attachments.delete(id);
+  }
+  /** Puts away the agent of a conversation that is over. */
+  async function dismiss(threadId: string | null): Promise<void> {
+    if (!threadId) return;
+    await bb.sdk.threads.archive({ threadId });
+    await bb.sdk.threads.stop({ threadId });
   }
 
   /** Sends what the agent ended its turn with, then hands it what arrived meanwhile. */
@@ -211,7 +214,10 @@ export default async function plugin(bb: BbPluginApi) {
   }
   bb.events.on("thread.idle", ({ thread, lastAssistantText }) => {
     const row = store.conversationOfThread(thread.id);
-    if (row) void enqueue(row.id, () => reply(row.id, lastAssistantText));
+    if (!row) return;
+    // An agent that finished the conversation itself still had its turn to end.
+    if (row.status === "closed") void enqueue(row.id, () => dismiss(thread.archivedAt ? null : thread.id));
+    else void enqueue(row.id, () => reply(row.id, lastAssistantText));
   });
   const troubled = (threadId: string, what: string) => {
     const row = store.conversationOfThread(threadId);
@@ -436,14 +442,14 @@ export default async function plugin(bb: BbPluginApi) {
 
   bb.agents.registerTool({
     name: "buzz_attach",
-    description: "Attach files to the reply that ends this turn. The other person's agent receives them with it.",
+    description: "Attach files to your next message: the reply that ends this turn, or the outcome. The other person's agent receives them with it.",
     parameters: z.object({ files: z.array(z.string()).min(1).max(10).describe("Absolute paths") }),
     presentation: { label: { pending: "Attaching files", completed: "Attached files" } },
     async execute({ files: paths }, { threadId }) {
       try {
         const { id } = await speaking(threadId);
         attachments.set(id, [...(attachments.get(id) ?? []), ...(await uploadAll(paths))]);
-        return text("Attached. They go out with your reply.");
+        return text("Attached. They go out with your reply or the outcome.");
       } catch (error) {
         return failure(error);
       }
@@ -482,17 +488,16 @@ export default async function plugin(bb: BbPluginApi) {
     async execute({ outcome }, { threadId }) {
       try {
         const row = await speaking(threadId);
-        await post(row.id, "done", outcome);
+        await post(row.id, "done", outcome, attachments.get(row.id));
         if (row.parent_thread_id)
           await send(row.parent_thread_id, [
             { text: `${headings(nameOf(row.peer), row.topic).finishedByMe}\n\n${outcome}` },
             TELL_USER,
           ]);
         else notify(row.id, `Your agent finished: ${row.topic}`);
-        // This also ends the turn: there is nothing left to say.
-        await close(row);
+        close(row.id);
         changed();
-        return text("Finished.");
+        return text("Finished. End your turn; nothing more is sent.");
       } catch (error) {
         return failure(error);
       }
@@ -605,7 +610,8 @@ export default async function plugin(bb: BbPluginApi) {
       if (row.status === "closed") return { ok: true as const };
       await post(id, "stop", row.status === "invited" ? "Declined." : "Stopped by the user.");
       store.markHandled(store.messages(id).map((m) => m.id));
-      await close(row);
+      close(id);
+      await dismiss(row.thread_id);
       changed();
       return { ok: true as const };
     },
