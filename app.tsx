@@ -533,26 +533,38 @@ const isLive = (c: Conversation) => c.status === "open" || c.status === "paused"
 /** One line above the composer for each running conversation; the side panel shows the messages. */
 function RunningConversations() {
   const { scope } = useComposer();
-  const { state } = useBuzz();
+  const { rpc, state } = useBuzz();
   const panel = useAppPanel();
   const asking = useAsking();
   if (scope.kind !== "thread" || !state) return null;
   return (
     <>
       {ofThread(state, scope.threadId).filter(isLive).map((c) => (
-        <button
+        // The same look as bb's own lines above the composer.
+        <section
           key={c.id}
-          type="button"
-          title="Show the conversation in the side panel"
-          onClick={() => panel.openTab({ tab: THREAD_TAB, target: c.id })}
-          className="flex w-full cursor-pointer items-center gap-2 rounded-lg border border-border bg-card px-3 py-1.5 text-left text-sm hover:bg-state-hover"
+          className="flex items-center gap-0.5 overflow-hidden rounded-lg border border-border bg-surface-raised-solid p-1 text-xs text-muted-foreground"
         >
-          <Avatar person={c.peer} state={state} className="size-5" />
-          <span className="min-w-0 truncate">{c.peer.name}: {c.topic}</span>
-          <StatusLine status={statusOf(c, asking)} />
-          <span className="ml-auto shrink-0 text-xs text-muted-foreground">{c.messageCount} messages</span>
-          <Icon name="ChevronRight" className="size-3.5 shrink-0 text-muted-foreground" />
-        </button>
+          <button
+            type="button"
+            title="Show the conversation in the side panel"
+            onClick={() => panel.openTab({ tab: THREAD_TAB, target: c.id })}
+            className="flex min-h-6 min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded px-2 py-1 text-left hover:bg-state-hover"
+          >
+            <Avatar person={c.peer} state={state} className="size-4 text-[10px]" />
+            <span className="min-w-0 truncate text-foreground">{c.peer.name}: {c.topic}</span>
+            <StatusLine status={statusOf(c, asking)} />
+            <span className="ml-auto shrink-0">{c.messageCount} messages</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => rpc.call("stop", { id: c.id }).catch((error: unknown) => toast.error(errorText(error)))}
+            className="flex min-h-6 shrink-0 cursor-pointer items-center gap-1 rounded px-2 py-1 hover:bg-state-hover hover:text-foreground"
+          >
+            <Icon name="Square" className="size-3" />
+            Stop
+          </button>
+        </section>
       ))}
     </>
   );
@@ -633,9 +645,10 @@ function Background() {
     marked.current = next;
   }, [state]);
   useRealtime("invited", (payload) => {
-    const { peer, topic } = payload as { peer: string; topic: string };
+    const { id, peer, topic } = payload as { id: string; peer: string; topic: string };
     toast.message(`${peer} wants your agent to discuss: ${topic}`, {
-      action: { label: "Open", onClick: () => navigate.toPluginPanel("buzz") },
+      duration: 30_000,
+      action: { label: "Open", onClick: () => navigate.toPluginPanel("buzz", { subPath: id }) },
     });
   });
   return null;

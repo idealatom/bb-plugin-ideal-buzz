@@ -206,7 +206,7 @@ export default async function plugin(bb: BbPluginApi) {
         sent: 0,
         created_at: start.createdAt,
       });
-      bb.realtime.publish("invited", { peer: nameOf(start.author), topic });
+      bb.realtime.publish("invited", { id: channel, peer: nameOf(start.author), topic });
     }
     for (const message of messages) {
       const row = existing(channel);
