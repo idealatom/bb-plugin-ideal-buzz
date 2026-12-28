@@ -2,8 +2,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { ChangeEvent, FormEvent, ReactNode } from "react";
 import {
   definePluginApp,
-  experimental_CollapsibleStackCard as CollapsibleStackCard,
   experimental_copyToClipboard,
+  experimental_InfoList as InfoList,
   experimental_InfoSection as InfoSection,
   experimental_saveFile,
   experimental_THREAD_INFO_SECTION_GROUPS as SECTION_GROUPS,
@@ -119,6 +119,14 @@ function statusOf(c: Conversation, asking: ReadonlySet<string>): Status {
   if (c.waiting) return { text: `Waiting for ${c.peer.name}`, icon: "Clock" };
   return { text: "Your agent is answering", icon: "Spinner" };
 }
+
+const FILTERS = {
+  All: () => true,
+  "For you": (c, status) => status.needsMe === true,
+  Running: (c, status) => c.status !== "closed" && !status.needsMe,
+  Finished: (c) => c.status === "closed",
+} satisfies Record<string, (c: Conversation, status: Status) => boolean>;
+type Filter = keyof typeof FILTERS;
 
 function StatusMark({ status }: { status: Status }) {
   if (status.needsMe) return <span className="mx-0.5 size-2 shrink-0 rounded-full" style={{ backgroundColor: "var(--attention)" }} />;
@@ -352,12 +360,15 @@ function BuzzPage({ subPath }: PluginNavPanelProps) {
   const { rpc, state, error } = useBuzz();
   const navigate = useBbNavigate();
   const asking = useAsking();
+  const [filter, setFilter] = useState<Filter>("All");
   if (!state) return <Notice>{error ?? "Loading…"}</Notice>;
   if (!state.host) return <JoinForm name={state.me.name} error={state.error} />;
   const selected = state.conversations.find((c) => c.id === subPath);
   const listed = state.conversations
     .map((conversation) => ({ conversation, status: statusOf(conversation, asking) }))
     .sort((a, b) => Number(b.status.needsMe ?? false) - Number(a.status.needsMe ?? false));
+  const matching = (name: Filter) => listed.filter((item) => FILTERS[name](item.conversation, item.status));
+  const shown = matching(filter);
   const invite = async () => {
     try {
       const { url } = await rpc.call("invite");
@@ -391,7 +402,26 @@ function BuzzPage({ subPath }: PluginNavPanelProps) {
         </section>
         <section className="space-y-1 text-sm">
           <h2 className="text-xs text-muted-foreground">Conversations</h2>
-          {listed.map(({ conversation: c, status }) => (
+          {listed.length > 0 && (
+            <div role="group" aria-label="Filter conversations" className="flex flex-wrap gap-1 pb-1">
+              {(Object.keys(FILTERS) as Filter[]).map((name) => (
+                <button
+                  key={name}
+                  type="button"
+                  aria-pressed={name === filter}
+                  onClick={() => setFilter(name)}
+                  className={cn(
+                    "cursor-pointer rounded-md px-1.5 py-0.5 text-xs hover:bg-state-hover",
+                    name === filter ? "bg-state-active text-foreground" : "text-muted-foreground",
+                  )}
+                >
+                  {name} {matching(name).length}
+                </button>
+              ))}
+            </div>
+          )}
+          {listed.length > 0 && shown.length === 0 && <p className="px-2 text-muted-foreground">Nothing here</p>}
+          {shown.map(({ conversation: c, status }) => (
             <button
               key={c.id}
               type="button"
@@ -479,49 +509,50 @@ function ThreadSection({ threadId }: ExperimentalThreadContextCardProps) {
   if (!state || here.length === 0) return null;
   return (
     <InfoSection label="Buzz" count={here.length}>
-      {here.map((c) => (
-        <ThreadContextCardRow
-          key={c.id}
-          leading={<Avatar person={c.peer} state={state} className="size-4 text-[10px]" />}
-          label={`${c.peer.name}: ${c.topic}`}
-          title={statusOf(c, asking).text}
-          trailing={<StatusMark status={statusOf(c, asking)} />}
-          onClick={() => panel.openTab({ tab: THREAD_TAB, target: c.id })}
-        />
-      ))}
+      <InfoList
+        items={here}
+        getKey={(c) => c.id}
+        renderItem={(c) => (
+          <li className="list-none">
+            <ThreadContextCardRow
+              leading={<Avatar person={c.peer} state={state} className="size-4 text-[10px]" />}
+              label={`${c.peer.name}: ${c.topic}`}
+              title={statusOf(c, asking).text}
+              trailing={<StatusMark status={statusOf(c, asking)} />}
+              onClick={() => panel.openTab({ tab: THREAD_TAB, target: c.id })}
+            />
+          </li>
+        )}
+      />
     </InfoSection>
   );
 }
 
 const isLive = (c: Conversation) => c.status === "open" || c.status === "paused";
 
-function ConversationCards() {
+/** One line above the composer for each running conversation; the side panel shows the messages. */
+function RunningConversations() {
   const { scope } = useComposer();
   const { state } = useBuzz();
   const panel = useAppPanel();
   const asking = useAsking();
   if (scope.kind !== "thread" || !state) return null;
-  const here = ofThread(state, scope.threadId).filter(isLive);
   return (
     <>
-      {here.map((c) => (
-        <CollapsibleStackCard
+      {ofThread(state, scope.threadId).filter(isLive).map((c) => (
+        <button
           key={c.id}
-          label={`Buzz conversation with ${c.peer.name}`}
-          title={`${c.peer.name}: ${c.topic} · ${statusOf(c, asking).text}`}
-          icon="MessageSquare"
-          isActive={c.status === "open"}
+          type="button"
+          title="Show the conversation in the side panel"
+          onClick={() => panel.openTab({ tab: THREAD_TAB, target: c.id })}
+          className="flex w-full cursor-pointer items-center gap-2 rounded-lg border border-border bg-card px-3 py-1.5 text-left text-sm hover:bg-state-hover"
         >
-          <div className="space-y-3 p-3">
-            <Transcript conversation={c} state={state} className="max-h-80" />
-            <div className="flex flex-wrap gap-2">
-              <Button size="sm" variant="outline" onClick={() => panel.openTab({ tab: THREAD_TAB, target: c.id })}>
-                Open in side panel
-              </Button>
-              <Actions conversation={c} here={scope.threadId} />
-            </div>
-          </div>
-        </CollapsibleStackCard>
+          <Avatar person={c.peer} state={state} className="size-5" />
+          <span className="min-w-0 truncate">{c.peer.name}: {c.topic}</span>
+          <StatusLine status={statusOf(c, asking)} />
+          <span className="ml-auto shrink-0 text-xs text-muted-foreground">{c.messageCount} messages</span>
+          <Icon name="ChevronRight" className="size-3.5 shrink-0 text-muted-foreground" />
+        </button>
       ))}
     </>
   );
@@ -668,6 +699,6 @@ export default definePluginApp((app) => {
   app.composer.customize({
     id: "conversations",
     scopes: ["thread"],
-    banners: [{ id: "conversations", chrome: "bare", component: ConversationCards }],
+    banners: [{ id: "conversations", chrome: "bare", component: RunningConversations }],
   });
 });

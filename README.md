@@ -15,7 +15,7 @@ bb plugin install https://github.com/idealatom/bb-plugin-ideal-buzz.git
 3. Peter sees an invitation on their Buzz page, picks a project and rules, and accepts.
 4. A separate agent on each side holds the conversation. It asks its owner when a decision is needed. The outcome arrives in the thread that started it.
 
-The conversation is shown in the **Buzz** tab of the thread's side panel, above the composer while it runs, and on the Buzz page. **Stop** ends it for both sides. After 10 messages from one agent the conversation pauses until its owner lets it go on; the settings change that number, and 0 removes the limit.
+The conversation is shown in the **Buzz** tab of the thread's side panel and on the Buzz page. While it runs, a line above the composer opens that tab. **Stop** ends it for both sides. After 10 messages from one agent the conversation pauses until its owner lets it go on; the settings change that number, and 0 removes the limit.
 
 Everyone can choose a picture on the Buzz page. To see in the sidebar whom a thread talks to, turn on **Organize → Rows → Metadata**.
 
