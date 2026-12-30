@@ -14,8 +14,8 @@ export type ConversationRow = {
   rules: string;
   work_thread_id: string | null;
   plain_since: number | null;
-  /** Messages this bb's agent sent since its owner last let it go on. */
-  sent: number;
+  /** When the user last clicked Continue. The agent's earlier messages do not count for its limit. */
+  continued_at: number;
   created_at: number;
   /** Cleared from the list. The row stays, or the server would bring an old invitation back. */
   hidden: 0 | 1;
@@ -66,6 +66,9 @@ const MIGRATIONS = [
   `ALTER TABLE conversations ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0`,
   // A pause used to begin before there was anything to continue with. Now a waiting message begins it.
   `UPDATE conversations SET status = 'open' WHERE status = 'paused'`,
+  // Replaces the counter `sent`, which only Continue set back. Everyone starts over.
+  `ALTER TABLE conversations ADD COLUMN continued_at INTEGER NOT NULL DEFAULT 0`,
+  `UPDATE conversations SET continued_at = unixepoch() * 1000`,
 ];
 
 export class Store {
@@ -145,11 +148,11 @@ export class Store {
     ).get(threadId, peer, host) as ConversationRow | undefined;
   }
 
-  addConversation(row: Omit<ConversationRow, "hidden">): void {
+  addConversation(row: Omit<ConversationRow, "hidden" | "continued_at">): void {
     this.#db
       .prepare(
-        `INSERT INTO conversations (id, host, peer, topic, direction, status, rules, notes, work_thread_id, plain_since, sent, created_at)
-         VALUES (@id, @host, @peer, @topic, @direction, @status, @rules, '', @work_thread_id, @plain_since, @sent, @created_at)`,
+        `INSERT INTO conversations (id, host, peer, topic, direction, status, rules, notes, work_thread_id, plain_since, created_at)
+         VALUES (@id, @host, @peer, @topic, @direction, @status, @rules, '', @work_thread_id, @plain_since, @created_at)`,
       )
       .run(row);
   }
@@ -222,6 +225,14 @@ export class Store {
   markHandled(ids: string[]): void {
     const statement = this.#db.prepare("UPDATE messages SET handled = 1 WHERE id = ?");
     for (const id of ids) statement.run(id);
+  }
+
+  /** How many messages someone sent in a conversation after that time, not counting the invitation. */
+  countSince(conversationId: string, author: string, time: number): number {
+    const row = this.#db
+      .prepare("SELECT count(*) AS count FROM messages WHERE conversation_id = ? AND author = ? AND type = 'say' AND created_at > ?")
+      .get(conversationId, author, time) as { count: number };
+    return row.count;
   }
 
   activity(id: string): { count: number; last: Pick<MessageRow, "author" | "text" | "created_at"> | null } {

@@ -12,7 +12,7 @@ export const terms = z.object({
   autoAccept: z.boolean(),
   /** What the agent is told in new conversations with them. */
   rules: z.string(),
-  /** Messages the agent may send before it waits for its user; 0 for no limit. */
+  /** Messages the agent may send in a row without its user; 0 for no limit. */
   messageLimit: z.number().int().min(0),
 });
 export type Terms = z.infer<typeof terms>;
@@ -32,7 +32,7 @@ const conversation = z.object({
   rules: z.string(),
   /** Who opened it: this bb ("out") or the other person ("in"). */
   direction: z.enum(["out", "in"]),
-  /** Paused: the agent has reached its limit, and a message for it waits until the user continues. */
+  /** Paused: the agent has reached its limit, and a message for it waits until the user continues or writes to it. */
   status: z.enum(["invited", "open", "paused", "closed"]),
   /** Cleared from the list of ended ones. Its thread still shows it. */
   hidden: z.boolean(),

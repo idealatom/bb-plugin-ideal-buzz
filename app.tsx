@@ -704,7 +704,7 @@ function PersonSettings({ person, state }: { person: Member; state: BuzzState })
             <Row>
               <SettingsWithControl
                 label="Pause after"
-                description="After that many messages from your agent, the next answer waits until you click Continue. 0 means no limit."
+                description="After that many messages from your agent without a word from you, the next answer waits until you click Continue or write to your agent. 0 means no limit."
               >
                 <Input {...limit} aria-label="Messages before a pause" inputMode="numeric" className="h-8 w-20 text-right" />
               </SettingsWithControl>

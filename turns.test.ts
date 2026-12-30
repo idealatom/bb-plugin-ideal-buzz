@@ -37,7 +37,7 @@ const relay = vi.hoisted(() => ({
   deliverTo: (_channel: string, _messages: unknown[]) => {},
 }));
 const incoming = (author: string, type: string, text: string) =>
-  ({ id: `m${++relay.count}`, author, type, text, topic: "Topic", files: [], createdAt: relay.count });
+  ({ id: `m${++relay.count}`, author, type, text, topic: "Topic", files: [], createdAt: Date.now() });
 
 vi.mock("./buzz.js", async (original) => ({
   ...(await original<typeof import("./buzz.js")>()),
@@ -131,7 +131,7 @@ async function conversation(terms: Partial<Terms> = {}) {
       interactions: { list: async () => (await beforeSend.run(), pending) },
       events: {
         list: async ({ types }: { types: string[] }) =>
-          types.includes("turn/completed") ? turns.filter(({ type }) => types.includes(type)).slice(0, 100) : [{ seq: 7, scope: { kind: "turn", turnId: "t1" } }],
+          types.includes("client/turn/requested") ? turns.filter(({ type }) => types.includes(type)).slice(0, 100) : [{ seq: 7, scope: { kind: "turn", turnId: "t1" } }],
       },
     }, plugins: { callRpc: notified } } as any,
   });
@@ -168,15 +168,16 @@ async function conversation(terms: Partial<Terms> = {}) {
     start: (to: string, files: string[] = [], threadId = "work") =>
       behavior.callAgentTool("buzz_start", { to, topic: "New", message: "Invite", files, waiting_for: "peer" }, { threadId, projectId: "p" }),
     /** Who wrote the messages of the turn that ends next: this plugin or the user. A subagent has a turn within it. */
-    asked: (...by: ("buzz" | "user" | "subagent")[]) => {
+    asked: (...by: ("buzz" | "user" | "agent" | "subagent")[]) => {
       const turn = (turnId: string, inside: typeof turns, parentToolCallId?: string) => {
         const scope = { kind: "turn", turnId };
         return [{ type: "turn/completed", scope, data: {} }, ...inside, { type: "turn/started", scope, data: { parentToolCallId } }];
       };
       const inside = by.flatMap((who) => who === "subagent" ? turn("nested", [], "call") : [{
-        type: "client/turn/requested", scope: { kind: "thread" }, data: who === "buzz" ? { originPluginId: "ideal-buzz" } : {},
+        type: "client/turn/requested", scope: { kind: "thread" }, createdAt: Date.now(),
+        data: { initiator: who === "agent" ? "agent" : "user", ...(who === "buzz" && { originPluginId: "ideal-buzz" }) },
       }]);
-      turns = [...turn("t2", inside), ...turn("t1", []), { type: "client/turn/requested", scope: { kind: "thread" }, data: {} }];
+      turns = [...turn("t2", inside), ...turn("t1", []), { type: "client/turn/requested", scope: { kind: "thread" }, createdAt: 0, data: { initiator: "user" } }];
     },
     /** bb starts a turn in the working thread; the user has or has not read what was there before. */
     active: (read: boolean) => behavior.emitThreadEvent("thread.active", {
@@ -630,7 +631,7 @@ it("does not wake the agent for an answer after the limit until the user continu
   await answer("Second", 7);
   expect(c.send).toHaveBeenCalledTimes(1);
   expect((await c.state()).status).toBe("paused");
-  expect(c.notifications().slice(seen)).toEqual([{ title: "Continue with Peter?", body: "Topic. Your agent has sent 2 messages.", threadId: "work" }]);
+  expect(c.notifications().slice(seen)).toEqual([{ title: "Continue with Peter?", body: "Topic. Your agent has sent 2 messages in a row.", threadId: "work" }]);
   expect(c.markUnread).toHaveBeenCalledTimes(1);
 
   await c.share("The user asked for this one");
@@ -652,6 +653,44 @@ it("does not wake the agent for an answer after the limit until the user continu
   await answer("The count began again", 10);
   expect(c.send).toHaveBeenCalledTimes(3);
   expect(c.notifications().slice(seen)).toHaveLength(1);
+});
+
+it("counts only the messages since the user last wrote to the agent, and a pause ends when they do", async () => {
+  const c = await conversation({ messageLimit: 2 });
+  await c.accept();
+  const write = async (who: "user" | "buzz" | "agent") => {
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    c.asked(who);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  };
+  const answer = async (text: string) => {
+    const { messageCount } = await c.state();
+    relay.deliver([incoming("peter", "say", text)]);
+    await vi.waitFor(async () => expect((await c.state()).messageCount).toBe(messageCount + 1));
+    return (await c.state()).status;
+  };
+  await c.share("one");
+  await c.share("two");
+  await write("user");
+  expect(await answer("The user wrote in between")).toBe("open");
+  await c.share("three");
+  expect(await answer("One since then")).toBe("open");
+  await write("buzz");
+  await c.share("four");
+  await write("agent");
+  expect(await answer("Waits")).toBe("paused"); // neither this plugin nor another agent is the user
+  await c.idle("Sent");
+  expect(c.send).toHaveBeenCalledTimes(2);
+
+  await write("user");
+  await c.share("The user asked for this one");
+  expect((await c.state()).status).toBe("paused"); // one turn at a time
+  await c.idle("Sent");
+  await vi.waitFor(async () => expect((await c.state()).status).toBe("open"));
+  expect(JSON.stringify(c.send.mock.lastCall)).toContain("Waits");
+  expect(c.send).toHaveBeenCalledTimes(3);
+  await c.share("five");
+  expect(await answer("Two since then")).toBe("paused");
 });
 
 it("can still be continued when passing the answer on fails, and hears of a disconnect during the pause", async () => {

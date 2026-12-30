@@ -46,7 +46,7 @@ export default async function plugin(bb: BbPluginApi) {
     messageLimit: {
       type: "number",
       label: "Pause after",
-      description: "After that many messages from your agent, the next answer waits until you click Continue. 0 means no limit. For everyone you have not set it for on the Buzz page.",
+      description: "After that many messages from your agent without a word from you, the next answer waits until you click Continue or write to your agent. 0 means no limit. For everyone you have not set it for on the Buzz page.",
       experimental_schema: terms.shape.messageLimit,
       default: 10,
     },
@@ -201,23 +201,33 @@ export default async function plugin(bb: BbPluginApi) {
     ];
   }
 
+  /** How many messages the agent has sent since the user last wrote to it or clicked Continue. */
+  async function sentAlone({ id, work_thread_id, continued_at }: ConversationRow & { work_thread_id: string }): Promise<number> {
+    const requests = await bb.sdk.threads.events.list({ threadId: work_thread_id, order: "desc", types: ["client/turn/requested"] });
+    // Plugins write in the user's name.
+    const asked = requests.find((event) =>
+      event.type === "client/turn/requested" && event.data.initiator === "user" && !event.data.originPluginId);
+    return store.countSince(id, me, Math.max(continued_at, asked?.createdAt ?? 0));
+  }
+
   // A peer can add work to the local thread, never steer its current turn or control its lifetime.
   async function deliver(id: string) {
     const row = existing(id);
-    if (!row.work_thread_id || row.status === "closed" || row.status === "invited") return;
+    const { work_thread_id } = row;
+    if (!work_thread_id || row.status === "closed" || row.status === "invited") return;
     const fresh = store.messages(id, true);
     if (!fresh.length) return;
     const ended = fresh.some((m) => m.type === "stop");
     const { messageLimit } = store.terms(row.peer);
-    if (messageLimit > 0 && row.sent >= messageLimit && !ended) {
+    if (messageLimit > 0 && !ended && (await sentAlone({ ...row, work_thread_id })) >= messageLimit) {
       setWorking(id, null);
       if (row.status === "paused") return;
       // Before the agent wakes up, or its turn would be paid for whether the user continues or not.
       store.update(id, { status: "paused" });
-      return callUser(id, `Continue with ${nameOf(row.peer)}?`, `${row.topic}. Your agent has sent ${messageLimit} messages.`, row.work_thread_id);
+      return callUser(id, `Continue with ${nameOf(row.peer)}?`, `${row.topic}. Your agent has sent ${messageLimit} messages in a row.`, work_thread_id);
     }
     const sent = await bb.sdk.threads.send({
-      threadId: row.work_thread_id,
+      threadId: work_thread_id,
       mode: "queue-if-active",
       input: await incomingInput(row, fresh),
     });
@@ -268,6 +278,13 @@ export default async function plugin(bb: BbPluginApi) {
   };
   bb.events.on("thread.idle", agentStopped);
   bb.events.on("thread.failed", agentStopped);
+  // If the user wrote to the agent during a pause, the answer that waits may go on now.
+  bb.events.on("thread.idle", ({ thread }) => {
+    if (connection !== "online") return;
+    for (const row of store.conversations())
+      if (row.work_thread_id === thread.id && row.status === "paused" && row.host === host)
+        void inOrder(row.id, () => deliver(row.id)).catch(report);
+  });
 
   // bb marks a thread unread after every turn. While the agents talk and the next move is the other
   // person's, that would call the user for nothing. Unread results from before the turn stay unread,
@@ -322,7 +339,7 @@ export default async function plugin(bb: BbPluginApi) {
       input: await incomingInput({ ...row, rules }, incoming),
     });
     store.update(id, {
-      status: "open", work_thread_id: thread.id, rules, sent: 0,
+      status: "open", work_thread_id: thread.id, rules,
       plain_since: Math.floor(Date.now() / 1000) * 1000,
     });
     store.markHandled(incoming.map((m) => m.id));
@@ -387,7 +404,7 @@ export default async function plugin(bb: BbPluginApi) {
   }
 
   // Invitations on their way, in case the relay's answer to one gets lost and only the invitation itself comes back.
-  const starting = new Map<string, { row: Omit<ConversationRow, "hidden">; anchor: Anchor }>();
+  const starting = new Map<string, { row: Omit<ConversationRow, "hidden" | "continued_at">; anchor: Anchor }>();
 
   async function receive(from: string, channel: string, messages: Incoming[]): Promise<void> {
     if (!/^[A-Za-z0-9_-]{1,128}$/.test(channel)) throw new Error("Invalid Buzz conversation ID");
@@ -408,7 +425,6 @@ export default async function plugin(bb: BbPluginApi) {
         rules: store.terms(start.author).rules,
         work_thread_id: null,
         plain_since: null,
-        sent: 0,
         created_at: start.createdAt,
       });
     }
@@ -423,8 +439,6 @@ export default async function plugin(bb: BbPluginApi) {
       )) continue;
       const anchor = message.type === "start" ? starting.get(channel)?.anchor : undefined;
       if (!store.addMessage(channel, message, message.author === me, anchor)) continue;
-      // Our own message is new here only when the relay's answer to it got lost.
-      if (message.type === "say" && message.author === me && row.status !== "invited") store.update(channel, { sent: row.sent + 1 });
       if (message.type !== "stop") continue;
       if (row.status === "invited" || message.author === me) close(channel);
       break;
@@ -609,7 +623,6 @@ export default async function plugin(bb: BbPluginApi) {
             rules: store.terms(peer).rules,
             work_thread_id: threadId,
             plain_since: Math.floor(Date.now() / 1000) * 1000,
-            sent: 0,
             created_at: Date.now(),
           };
           starting.set(id, { row, anchor });
@@ -646,7 +659,6 @@ export default async function plugin(bb: BbPluginApi) {
         const attached = await keepAll(id, await uploadAll(active, paths));
         const sent = await active.post(id, { type: "say", text: message, files: attached });
         store.addMessage(id, { ...sent, files: attached }, true, anchor);
-        store.update(id, { sent: row.sent + 1 });
         setWorking(id, waiting_for === "peer" ? "theirs" : null);
         setNextMove(threadId, waiting_for);
         return text("Sent.");
@@ -785,7 +797,7 @@ export default async function plugin(bb: BbPluginApi) {
         const row = existing(id);
         if (row.status !== "paused") throw new Error("This conversation is not paused.");
         connectionOf(row);
-        store.update(id, { sent: 0 });
+        store.update(id, { continued_at: Date.now() });
         await deliver(id);
         return { ok: true as const };
       });
