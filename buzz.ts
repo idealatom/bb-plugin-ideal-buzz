@@ -5,6 +5,7 @@ import WebSocket from "ws";
 
 const KIND = {
   profile: 0,
+  reaction: 7,
   message: 9,
   addMember: 9000,
   createChannel: 9007,
@@ -31,6 +32,12 @@ export type Incoming = {
 /** `picture` is a small image as a data URL; null when there is none. */
 export type Profile = { name: string; picture: string | null };
 export type Member = { pubkey: string; role: string };
+
+/** How far a message got on the other side. */
+export const STEP = { sent: 0, delivered: 1, working: 2, done: 3 } as const;
+/** The other side reports each step as a reaction to the message, the first two the way Buzz's own agents do. */
+const REACTIONS = ["", "👀", "💬", "✅"];
+export type Report = { message: string; author: string; step: number };
 
 const TIMEOUT_MS = 15_000;
 /** The relay pings every 30 s; silence for longer means a dead link, e.g. after sleep. */
@@ -83,6 +90,12 @@ export function parseMessage(event: NostrEvent): Incoming | null {
     files: event.tags.filter((t) => t[0] === "imeta").flatMap((t) => parseFile(t.slice(1)) ?? []),
     createdAt: event.created_at * 1000,
   };
+}
+
+function parseReport(event: NostrEvent): Report | null {
+  const message = tag(event, "e");
+  const step = REACTIONS.indexOf(event.content);
+  return event.kind === KIND.reaction && message && step > 0 ? { message, author: event.pubkey, step } : null;
 }
 
 export class BuzzClient {
@@ -192,7 +205,8 @@ export class BuzzClient {
       const settle = (ok: boolean | null, detail: string) => {
         clearTimeout(timer);
         this.#acks.delete(event.id);
-        if (ok) resolve(detail);
+        // This relay refuses what it already has.
+        if (ok || detail.startsWith("duplicate:")) resolve(detail);
         else if (ok === null && event.kind === KIND.message)
           reject(new Error(`${detail}. The message may have arrived all the same: if so, the Buzz panel shows it once Buzz is connected again. Do not repeat it before that is clear.`));
         else reject(new Error(detail));
@@ -208,16 +222,16 @@ export class BuzzClient {
    * Stored events arrive as one batch, oldest first, before this resolves; live ones arrive one by one.
    * A relay that stops halfway gets a new connection, as when it does not answer a message.
    */
-  #subscribe(id: string, filter: object, on: (events: NostrEvent[]) => void | Promise<void>): Promise<void> {
+  #subscribe(id: string, filters: object[], on: (events: NostrEvent[]) => void | Promise<void>): Promise<void> {
     return new Promise((loaded) => {
       const timer = setTimeout(() => this.#ws!.terminate(), TIMEOUT_MS);
       this.#subs.set(id, { backlog: [], on, loaded, timer });
-      this.#ws!.send(JSON.stringify(["REQ", id, filter]));
+      this.#ws!.send(JSON.stringify(["REQ", id, ...filters]));
     });
   }
 
   watchMembers(on: (members: Member[]) => void): void {
-    void this.#subscribe("members", { kinds: [KIND.members] }, (events) => {
+    void this.#subscribe("members", [{ kinds: [KIND.members] }], (events) => {
       const latest = events.at(-1)!;
       on(
         latest.tags
@@ -228,7 +242,7 @@ export class BuzzClient {
   }
 
   watchProfiles(on: (pubkey: string, profile: Profile) => void): Promise<void> {
-    return this.#subscribe("profiles", { kinds: [KIND.profile] }, (events) => {
+    return this.#subscribe("profiles", [{ kinds: [KIND.profile] }], (events) => {
       for (const event of events) {
         try {
           const { name, picture } = JSON.parse(event.content) as Record<string, unknown>;
@@ -245,23 +259,25 @@ export class BuzzClient {
   watchInvitations(on: (channels: string[]) => void | Promise<void>): Promise<void> {
     return this.#subscribe(
       "invitations",
-      { kinds: [KIND.addedToChannel], "#p": [this.pubkey] },
+      [{ kinds: [KIND.addedToChannel], "#p": [this.pubkey] }],
       (events) => on(events.flatMap((event) => tag(event, "h") ?? [])),
     );
   }
 
   /** One subscription for all channels, because the relay limits requests per second. */
-  watchMessages(channels: string[], on: (channel: string, messages: Incoming[]) => void): Promise<void> {
+  watchMessages(channels: string[], on: (channel: string, messages: Incoming[], reports: Report[]) => void): Promise<void> {
     const previous = `messages:${this.#messageSubs}`;
     const next = `messages:${++this.#messageSubs}`;
-    const loaded = this.#subscribe(next, { kinds: [KIND.message], "#h": channels }, (events) => {
-      const byChannel = new Map<string, Incoming[]>();
+    // The relay limits what one filter finds, so reactions have their own and never displace a message.
+    const filters = [KIND.message, KIND.reaction].map((kind) => ({ kinds: [kind], "#h": channels }));
+    const loaded = this.#subscribe(next, filters, (events) => {
+      const byChannel = new Map<string, NostrEvent[]>();
       for (const event of events) {
-        const message = parseMessage(event);
         const channel = tag(event, "h");
-        if (message && channel) byChannel.set(channel, [...(byChannel.get(channel) ?? []), message]);
+        if (channel) byChannel.set(channel, [...(byChannel.get(channel) ?? []), event]);
       }
-      for (const [channel, messages] of byChannel) on(channel, messages);
+      for (const [channel, events] of byChannel)
+        on(channel, events.flatMap((event) => parseMessage(event) ?? []), events.flatMap((event) => parseReport(event) ?? []));
     });
     // Whoever still waits for the replaced subscription waits for this one, which gets the same messages.
     const replaced = this.#subs.get(previous);
@@ -304,6 +320,10 @@ export class BuzzClient {
     const event = this.#sign(KIND.message, tags, message.text);
     await this.#send("EVENT", event);
     return parseMessage(event)!;
+  }
+
+  async report(channel: string, message: string, step: number): Promise<void> {
+    await this.#send("EVENT", this.#sign(KIND.reaction, [["h", channel], ["e", message]], REACTIONS[step]));
   }
 
   async #api(path: string, body: object): Promise<any> {

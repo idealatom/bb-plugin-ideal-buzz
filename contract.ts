@@ -38,8 +38,8 @@ const conversation = z.object({
   hidden: z.boolean(),
   /** The local working thread. Incoming invitations have none before acceptance. */
   threadId: z.string().nullable(),
-  /** Whose agent is working on the next message, if one is. */
-  working: z.enum(["mine", "theirs"]).nullable(),
+  /** Whose agent is working on a message. If none is, how far this side's unanswered one got. */
+  progress: z.enum(["mine", "theirs", "sent", "delivered"]).nullable(),
   messageCount: z.number(),
   /** The latest message, shortened. */
   last: z.object({ mine: z.boolean(), text: z.string() }).nullable(),

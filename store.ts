@@ -1,6 +1,6 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
-import type { Incoming, MessageType, Profile, RemoteFile } from "./buzz.js";
-import type { DefaultTerms, SharedFile, Terms, ThreadMessage } from "./contract.js";
+import { STEP, type Incoming, type MessageType, type Profile, type RemoteFile } from "./buzz.js";
+import type { Conversation, DefaultTerms, SharedFile, Terms, ThreadMessage } from "./contract.js";
 
 type Database = ReturnType<BbPluginApi["storage"]["database"]>;
 
@@ -30,7 +30,10 @@ export type MessageRow = {
   text: string;
   files: StoredFile[];
   created_at: number;
+  /** Handed over to this side's agent. */
   handled: 0 | 1;
+  /** How far it got on the side that received it. */
+  step: number;
 };
 
 const MIGRATIONS = [
@@ -69,6 +72,10 @@ const MIGRATIONS = [
   // Replaces the counter `sent`, which only Continue set back. Everyone starts over.
   `ALTER TABLE conversations ADD COLUMN continued_at INTEGER NOT NULL DEFAULT 0`,
   `UPDATE conversations SET continued_at = unixepoch() * 1000`,
+  // Nobody reports on messages from before.
+  `ALTER TABLE messages ADD COLUMN step INTEGER NOT NULL DEFAULT 3`,
+  // The step of a received message that its sender knows about.
+  `ALTER TABLE messages ADD COLUMN reported INTEGER NOT NULL DEFAULT 3`,
 ];
 
 export class Store {
@@ -165,16 +172,17 @@ export class Store {
   }
 
   /** False when the message is already here: the relay repeats history on every connect. */
-  addMessage(conversationId: string, message: Incoming, handled: boolean, anchor?: { turnId: string; seq: number }): boolean {
+  addMessage(conversationId: string, message: Incoming, mine: boolean, anchor?: { turnId: string; seq: number }): boolean {
+    const step = message.type === "stop" ? STEP.done : mine ? STEP.sent : STEP.delivered;
     const result = this.#db
       .prepare(
-        `INSERT OR IGNORE INTO messages (id, conversation_id, author, type, text, files, created_at, handled, turn_id, after_seq)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT OR IGNORE INTO messages (id, conversation_id, author, type, text, files, created_at, handled, turn_id, after_seq, step, reported)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         message.id, conversationId, message.author, message.type, message.text,
-        JSON.stringify(message.files), message.createdAt, handled ? 1 : 0,
-        anchor?.turnId ?? null, anchor?.seq ?? null,
+        JSON.stringify(message.files), message.createdAt, mine ? 1 : 0,
+        anchor?.turnId ?? null, anchor?.seq ?? null, step, message.type === "stop" ? step : STEP.sent,
       );
     return result.changes > 0;
   }
@@ -225,6 +233,43 @@ export class Store {
   markHandled(ids: string[]): void {
     const statement = this.#db.prepare("UPDATE messages SET handled = 1 WHERE id = ?");
     for (const id of ids) statement.run(id);
+  }
+
+  /** Steps come from the relay in any order and more than once; a message never goes back. */
+  advance(ids: string[], step: number): void {
+    const statement = this.#db.prepare("UPDATE messages SET step = max(step, ?) WHERE id = ?");
+    for (const id of ids) statement.run(step, id);
+  }
+
+  setReported(id: string, step: number): void {
+    this.#db.prepare("UPDATE messages SET reported = ? WHERE id = ?").run(step, id);
+  }
+
+  /** Received messages that got further than their sender knows. */
+  unreported(conversationId: string, me: string): Pick<MessageRow, "id" | "step">[] {
+    return this.#db
+      .prepare("SELECT id, step FROM messages WHERE conversation_id = ? AND author != ? AND step > reported ORDER BY seq")
+      .all(conversationId, me) as Pick<MessageRow, "id" | "step">[];
+  }
+
+  /** Received messages that this side's agent has and is not done with. */
+  unfinished(conversationId: string, me: string): string[] {
+    const rows = this.#db
+      .prepare("SELECT id FROM messages WHERE conversation_id = ? AND author != ? AND handled = 1 AND step < ? ORDER BY seq")
+      .all(conversationId, me, STEP.done) as { id: string }[];
+    return rows.map(({ id }) => id);
+  }
+
+  progress(conversationId: string, me: string): Conversation["progress"] {
+    if (this.unfinished(conversationId, me).length > 0) return "mine";
+    const rows = this.#db
+      .prepare("SELECT author, step FROM messages WHERE conversation_id = ? ORDER BY seq DESC")
+      .all(conversationId) as Pick<MessageRow, "author" | "step">[];
+    // It may go on after it has answered.
+    if (rows.some(({ author, step }) => author === me && step === STEP.working)) return "theirs";
+    const last = rows[0];
+    if (last?.author !== me || last.step === STEP.done) return null;
+    return last.step === STEP.delivered ? "delivered" : "sent";
   }
 
   /** How many messages someone sent in a conversation after that time, not counting the invitation. */

@@ -24,13 +24,13 @@ The thread shows only how many images and files a message has, and their names a
 
 In the sidebar, a thread shows the pictures of the people it is linked to before its title. A picture there means that the agents can talk right now; it goes away when the link ends, Buzz loses its connection or switches to another server.
 
-While an agent works on the next message, a shimmering line above the message box shows whose turn it is. It also appears when an answer waits for you to continue, and is gone the rest of the time.
+A line above the message box shows how far the latest message got, until the agent that received it has finished its turn. It shimmers while one of the agents works. It also appears when an answer waits for you to continue, and is gone the rest of the time.
 
 The color of the status next to a person's name says what is going on:
 
 - **Blue**, "My agent is working": a message arrived and your agent has not finished its turn yet.
-- **Violet**, "Waiting for Sasha": your agent wrote and expects an answer. After five minutes without one it turns green.
-- **Green**, "Connected": the link is alive and nobody is working on a message.
+- **Violet**: your agent wrote. "Sent to Sasha" means that the message is on the server and Sasha's bb has not picked it up, for example because the computer is off. "Delivered to Sasha" means that it is in Sasha's bb, but the agent does not have it yet: the invitation is not accepted, the agent is busy, or the conversation is paused. "Sasha's agent is working" lasts until that agent finishes its turn.
+- **Green**, "Connected": you are connected to the server and nobody is working on a message. It does not say whether Sasha is online.
 - **Amber**: it is your turn, to answer an invitation or to click **Continue**.
 - **Gray**: the link ended, its server is not the active one, or there is no connection to it.
 
@@ -57,6 +57,8 @@ Changes save as you make them.
 ## Other Buzz clients
 
 An Ideal Buzz invitation starts a private channel. The sender opts in by inviting the other person. A recipient using this plugin must accept first. In that channel, normal Buzz messages and file attachments from the linked public key reach the working thread. A plain message cannot start a link or disconnect it. An agent posting under its own key is a different sender.
+
+The plugin reports how far a message got as reactions to it: 👀 delivered, 💬 the agent is working, ✅ the agent has finished its turn. In other Buzz clients they look like any reaction. The agents neither write nor see them, so they use no tokens. The other person needs version 0.3.0 or later; with an older one, your message stays "Sent" until they answer.
 
 The topic names the invitation and new thread. The channel ID routes replies. The original Buzz client can read and reply to invitations, but doesn't implement this plugin's controls. Automatic dispatch into an external Codex or Claude session needs a local integration.
 

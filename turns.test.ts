@@ -33,8 +33,12 @@ const relay = vi.hoisted(() => ({
   past: [] as unknown[],
   /** What each server keeps about this user. */
   profiles: {} as Record<string, { name: string; picture: string | null }>,
-  deliver: (_messages: unknown[]) => {},
+  deliver: (_messages: unknown[], _reports?: unknown[]) => {},
   deliverTo: (_channel: string, _messages: unknown[]) => {},
+  /** What the other side heard about its messages: the message's text or id, and the step. */
+  reported: [] as [string, number][],
+  /** Reports get lost. */
+  deaf: false,
 }));
 const incoming = (author: string, type: string, text: string) =>
   ({ id: `m${++relay.count}`, author, type, text, topic: "Topic", files: [], createdAt: Date.now() });
@@ -64,10 +68,14 @@ vi.mock("./buzz.js", async (original) => ({
       await relay.history;
       await on(["c1"]);
     }
-    watchMessages(channels: string[], on: (channel: string, messages: unknown[]) => void) {
+    async report(_channel: string, message: string, step: number) {
+      if (relay.deaf) throw new Error("connection lost");
+      relay.reported.push([message, step]);
+    }
+    watchMessages(channels: string[], on: (channel: string, messages: unknown[], reports: unknown[]) => void) {
       relay.watched = channels;
-      relay.deliver = (messages) => on("c1", messages);
-      relay.deliverTo = on;
+      relay.deliver = (messages, reports = []) => on("c1", messages, reports);
+      relay.deliverTo = (channel, messages) => on(channel, messages, []);
       relay.deliver([{ ...incoming("peter", "start", "Hi"), id: "opening" }, ...relay.past]);
     }
     async publishProfile(profile: { name: string; picture: string | null }) {
@@ -105,7 +113,8 @@ async function conversation(terms: Partial<Terms> = {}) {
   relay.online = true;
   relay.refused = relay.hangsUp = relay.stuck = "";
   relay.silent = false;
-  relay.lost = false;
+  relay.lost = relay.deaf = false;
+  relay.reported = [];
   relay.history = relay.publishing = null;
   relay.past = [];
   relay.profiles = { "buzz.example.com": { name: "Me on the relay", picture: null } };
@@ -156,6 +165,7 @@ async function conversation(terms: Partial<Terms> = {}) {
     emit: (event: "thread.archived" | "thread.deleted" | "thread.failed", threadId = "work") =>
       behavior.emitThreadEvent(event, { thread: makeThreadResponse({ id: threadId }), ...(event === "thread.failed" && { error: "quota" }) } as any),
     dispatched: (id: string) => behavior.emitThreadEvent("message.dispatched", { entry: { id } } as any),
+    cancelled: (id: string) => behavior.emitThreadEvent("message.cancelled", { entry: { id } } as any),
     notifications: () => notified.mock.calls.map(([{ input }]) => input),
     accept: () => behavior.callRpc("accept", { id, projectId: "p", rules: "Only review" }),
     stop: () => behavior.callRpc("stop", { id }),
@@ -484,25 +494,107 @@ it("ends a server's conversations on leaving it and goes on with the next one", 
 
 it("knows whose agent is working on the next message", async () => {
   const c = await conversation({ messageLimit: 3 });
-  const working = async () => (await c.state()).working;
-  expect(await working()).toBeNull();
+  const progress = async () => (await c.state()).progress;
+  expect(await progress()).toBeNull();
   await c.accept();
-  expect(await working()).toBe("mine");
+  expect(await progress()).toBe("mine");
   await c.share("Question");
+  expect(await progress()).toBe("mine"); // still in the turn that sent it
   await c.idle("Asked");
-  expect(await working()).toBe("theirs");
+  expect(await progress()).toBe("sent");
   relay.deliver([incoming("peter", "say", "Answer")]);
-  await vi.waitFor(async () => expect(await working()).toBe("mine"));
+  await vi.waitFor(async () => expect(await progress()).toBe("mine"));
   await c.idle("Nothing to add");
-  expect(await working()).toBeNull();
+  expect(await progress()).toBeNull();
   await c.share("For you", [], "work", "user");
-  expect(await working()).toBeNull();
   await c.share("The last one before the pause");
-  expect(await c.state()).toMatchObject({ status: "open", working: "theirs" });
+  expect(await c.state()).toMatchObject({ status: "open", progress: "sent" });
   relay.deliver([incoming("peter", "say", "This has to wait")]);
-  await vi.waitFor(async () => expect(await c.state()).toMatchObject({ status: "paused", working: null }));
+  await vi.waitFor(async () => expect(await c.state()).toMatchObject({ status: "paused", progress: null }));
   await c.resume();
-  expect(await c.state()).toMatchObject({ status: "open", working: "mine" });
+  expect(await c.state()).toMatchObject({ status: "open", progress: "mine" });
+});
+
+it("shows how far a message got on the other side", async () => {
+  const c = await conversation();
+  const progress = async () => (await c.state()).progress;
+  await c.accept();
+  await c.idle("Read it");
+  await c.share("Question");
+  const [id] = (await c.call("messages", { id: "c1" }) as { messages: Message[] }).messages.filter((m) => m.mine).map((m) => m.id);
+  const hears = async (author: string, step: number, shown: string | null) => {
+    relay.deliver([], [{ message: id, author, step }]);
+    await vi.waitFor(async () => expect(await progress()).toBe(shown));
+  };
+  expect(await progress()).toBe("sent");
+  await hears("rustam", 2, "sent"); // only the other person can say so
+  await hears("peter", 1, "delivered");
+  await hears("peter", 2, "theirs");
+  await hears("peter", 1, "theirs"); // the relay repeats what was before
+  // Their agent writes and goes on working.
+  relay.deliver([incoming("peter", "say", "I started, more later")]);
+  await vi.waitFor(async () => expect(await progress()).toBe("mine"));
+  await c.idle("Nothing to add");
+  expect(await progress()).toBe("theirs");
+  await hears("peter", 3, null);
+});
+
+it("tells the sender how far their message got, also after a break", async () => {
+  const c = await conversation();
+  const heard = (...steps: [string, number][]) => vi.waitFor(() => expect(relay.reported).toEqual(steps));
+  await heard(["opening", 1]);
+  await c.accept();
+  await heard(["opening", 1], ["opening", 2]);
+  relay.deaf = true;
+  await c.idle("Read it");
+  relay.deaf = false;
+  relay.reported = [];
+  await c.reconnect();
+  await heard(["opening", 3]);
+  await c.reconnect();
+  await vi.waitFor(async () => expect((await c.app()).connection).toBe("online"));
+  await heard(["opening", 3]);
+});
+
+it("does not say that the agent works on a message that waits in the queue or for the user", async () => {
+  const c = await conversation({ messageLimit: 1 });
+  await c.accept();
+  await c.idle("Read it");
+  const steps = (id: string) => relay.reported.filter(([message]) => message === id).map(([, step]) => step);
+  relay.deliver([{ ...incoming("peter", "say", "free"), id: "free" }]);
+  await vi.waitFor(() => expect(steps("free")).toEqual([2]));
+  await c.idle("Done");
+  await vi.waitFor(() => expect(steps("free")).toEqual([2, 3]));
+  c.send.mockClear();
+
+  const arrives = async (id: string, delivery?: object) => {
+    if (delivery) c.send.mockResolvedValueOnce(delivery as any);
+    relay.deliver([{ ...incoming("peter", "say", id), id }]);
+    await vi.waitFor(() => expect(steps(id)).toEqual([1]));
+  };
+  const queuedAs = (id: string) => ({ ok: true, delivery: "queued", queuedMessage: { id } });
+  await arrives("busy", queuedAs("q1"));
+  await vi.waitFor(() => expect(c.send).toHaveBeenCalledTimes(1));
+  await c.idle("The turn before");
+  expect(steps("busy")).toEqual([1]);
+  await c.dispatched("q1");
+  await vi.waitFor(() => expect(steps("busy")).toEqual([1, 2]));
+  await c.idle("Done");
+  await vi.waitFor(() => expect(steps("busy")).toEqual([1, 2, 3]));
+
+  await arrives("removed", queuedAs("q2"));
+  await vi.waitFor(() => expect(c.send).toHaveBeenCalledTimes(2));
+  await c.cancelled("q2");
+  await vi.waitFor(() => expect(steps("removed")).toEqual([1, 3]));
+  expect((await c.state()).progress).toBeNull();
+
+  await c.share("One in a row");
+  await arrives("paused");
+  await vi.waitFor(async () => expect((await c.state()).status).toBe("paused"));
+  await c.idle("Another turn");
+  expect(steps("paused")).toEqual([1]);
+  await c.resume();
+  await vi.waitFor(() => expect(steps("paused")).toEqual([1, 2]));
 });
 
 it("calls the user only when their agent waits for them", async () => {
@@ -648,7 +740,7 @@ it("does not wake the agent for an answer after the limit until the user continu
   const passedOn = JSON.stringify(c.send.mock.lastCall);
   expect(passedOn).toContain("First");
   expect(passedOn).toContain("Second");
-  expect(await c.state()).toMatchObject({ status: "open", working: "mine" });
+  expect(await c.state()).toMatchObject({ status: "open", progress: "mine" });
   await c.share("four");
   await answer("The count began again", 10);
   expect(c.send).toHaveBeenCalledTimes(3);
@@ -824,25 +916,25 @@ it("keeps a thread that opened by itself unread until the user has seen it", asy
 
 it("shows the agent at work on a queued message in its own turn, and not after a failed one", async () => {
   const c = await conversation();
-  const working = async () => (await c.state()).working;
+  const progress = async () => (await c.state()).progress;
   await c.accept();
   await c.emit("thread.failed");
-  expect(await working()).toBeNull();
+  expect(await progress()).toBeNull();
   c.send.mockResolvedValueOnce({ ok: true, delivery: "queued", queuedMessage: { id: "q1" } } as any);
   relay.deliver([incoming("peter", "say", "While you are busy")]);
-  await vi.waitFor(async () => expect(await working()).toBe("mine"));
+  await vi.waitFor(async () => expect(await progress()).toBe("mine"));
   await c.idle("The turn before");
-  expect(await working()).toBeNull();
+  expect(await progress()).toBe("mine");
   await c.dispatched("q1");
-  expect(await working()).toBe("mine");
+  expect(await progress()).toBe("mine");
   await c.idle("Done");
-  expect(await working()).toBeNull();
+  expect(await progress()).toBeNull();
   c.send.mockResolvedValueOnce({ ok: true, delivery: "queued", queuedMessage: { id: "q2" } } as any);
   relay.deliver([incoming("peter", "say", "Still busy?")]);
   await vi.waitFor(() => expect(c.send).toHaveBeenCalledTimes(2));
   await c.stop();
   await c.dispatched("q2");
-  expect(await working()).toBeNull(); // the user disconnected meanwhile
+  expect(await progress()).toBeNull(); // the user disconnected meanwhile
 });
 
 it("finds its invitation again when the relay's answer to it got lost", async () => {

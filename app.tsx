@@ -200,8 +200,11 @@ function statusOf(c: Conversation, state: BuzzState): Status {
   if (c.host !== state.host) return { text: `Waits on ${c.host}`, color: QUIET };
   if (c.status === "invited") return { text: "Answer the invitation", color: "var(--attention)", needsMe: true };
   if (c.status === "paused") return { text: "Waiting for you", color: "var(--attention)", needsMe: true };
-  if (c.working === "mine") return { text: "My agent is working", color: "oklch(70% .15 250)" };
-  if (c.working === "theirs") return { text: `Waiting for ${c.peer.name}`, color: "oklch(70% .15 300)" };
+  if (c.progress === "mine") return { text: "My agent is working", color: "oklch(70% .15 250)" };
+  const theirs = "oklch(70% .15 300)";
+  if (c.progress === "theirs") return { text: `${c.peer.name}'s agent is working`, color: theirs };
+  if (c.progress === "delivered") return { text: `Delivered to ${c.peer.name}`, color: theirs };
+  if (c.progress === "sent") return { text: `Sent to ${c.peer.name}`, color: theirs };
   if (state.connection !== "online") return { text: "No connection", color: QUIET };
   return { text: "Connected", color: "var(--success)" };
 }
@@ -1235,7 +1238,7 @@ function ThreadSection({ threadId }: ExperimentalThreadContextCardProps) {
 
 const isLive = (c: Conversation) => c.status === "open" || c.status === "paused";
 
-/** One line above the composer for each conversation where the agents are at work or the user has to step in. */
+/** One line above the composer for each conversation where a message is on its way or the user has to step in. */
 function RunningConversations() {
   const { scope } = useComposer();
   const { state } = useBuzz();
@@ -1243,11 +1246,11 @@ function RunningConversations() {
   if (scope.kind !== "thread" || !state) return null;
   return (
     <>
-      {ofThread(state, scope.threadId).filter((c) => c.working || statusOf(c, state).needsMe).map((c) => (
+      {ofThread(state, scope.threadId).filter((c) => c.progress || statusOf(c, state).needsMe).map((c) => (
         // The same look as bb's own lines above the composer.
         <section
           key={c.id}
-          {...(c.working ? { [WORKING]: "" } : {})}
+          {...(c.progress === "mine" || c.progress === "theirs" ? { [WORKING]: "" } : {})}
           className="@container/bar relative overflow-hidden rounded-lg border border-border bg-surface-raised-solid text-xs text-muted-foreground"
         >
           {/* Without room for one line, the buttons fill a line of their own. */}
@@ -1313,7 +1316,7 @@ function SidebarPeople({ state }: { state: BuzzState }) {
 const DELIVERY = "data-buzz-delivery";
 /** bb draws a delivery as the user's own bubble. Our lines replace it, on the other person's side. */
 const ROW = `[data-timeline-row-id]:has([${DELIVERY}])`;
-/** On the line above the composer: light runs across it while the agents exchange messages. */
+/** On the line above the composer: light runs across it while one of the agents works. */
 const WORKING = "data-buzz-working";
 /** On a card in the thread. bb scrolls a linked message to the top and tints its row only slightly. */
 const CARD = "data-buzz-card";

@@ -73,6 +73,27 @@ it("passes on why the relay refused a message", async () => {
   await expect(say(client)).rejects.toThrow(/^restricted$/);
 });
 
+it("reports a step as a reaction, and takes a repeated one for done", async () => {
+  const { client } = await connected();
+  await client.report("c1", "m1", 1);
+  expect(relay.events).toMatchObject([{ kind: 7, content: "👀", tags: [["h", "c1"], ["e", "m1"]] }]);
+  relay.answer = () => ({ ok: [false, "duplicate: reaction already exists"] });
+  await expect(client.report("c1", "m1", 1)).resolves.toBeUndefined();
+});
+
+it("hears how far a message got, and ignores other reactions", async () => {
+  const { client } = await connected();
+  const heard = vi.fn();
+  client.watchMessages(["c1"], heard);
+  const reaction = (content: string) =>
+    relay.out(["EVENT", "messages:2", finalizeEvent({ kind: 7, tags: [["h", "c1"], ["e", "m1"]], content, created_at: 1 }, new Uint8Array(32).fill(2))]);
+  reaction("💬");
+  expect(heard).toHaveBeenLastCalledWith("c1", [], [{ message: "m1", author: expect.any(String), step: 2 }]);
+  reaction("👍");
+  reaction("");
+  expect(heard).toHaveBeenLastCalledWith("c1", [], []);
+});
+
 it("does not say so of a channel, which nobody could find in the panel", async () => {
   const { client } = await connected();
   relay.answer = () => ({});

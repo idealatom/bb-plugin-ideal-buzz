@@ -4,7 +4,7 @@ import { basename, isAbsolute, join } from "node:path";
 import { userInfo } from "node:os";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
-import { BuzzClient, parseInvite, parsePicture, type Incoming, type Member, type Profile, type RemoteFile } from "./buzz.js";
+import { BuzzClient, STEP, parseInvite, parsePicture, type Incoming, type Member, type Profile, type RemoteFile, type Report } from "./buzz.js";
 import { rpcContract, terms, type Conversation, type DefaultTerms } from "./contract.js";
 import { DEFAULT_RULES, REPORTING, conversationPrompt, heading, type PromptMessage } from "./prompts.js";
 import { Store, shared, type ConversationRow, type MessageRow, type StoredFile } from "./store.js";
@@ -13,8 +13,6 @@ export { rpcContract };
 
 const MAX_TEXT = 40_000;
 const RETRY_MS = [1_000, 3_000, 10_000, 30_000];
-/** After that long without an answer the other agent is no longer assumed to be working on it. */
-const ANSWER_MS = 5 * 60_000;
 
 const text = (value: string) => ({ content: [{ type: "text" as const, text: value }] });
 const failure = (error: unknown) => ({
@@ -220,7 +218,6 @@ export default async function plugin(bb: BbPluginApi) {
     const ended = fresh.some((m) => m.type === "stop");
     const { messageLimit } = store.terms(row.peer);
     if (messageLimit > 0 && !ended && (await sentAlone({ ...row, work_thread_id })) >= messageLimit) {
-      setWorking(id, null);
       if (row.status === "paused") return;
       // Before the agent wakes up, or its turn would be paid for whether the user continues or not.
       store.update(id, { status: "paused" });
@@ -231,10 +228,11 @@ export default async function plugin(bb: BbPluginApi) {
       mode: "queue-if-active",
       input: await incomingInput(row, fresh),
     });
-    store.markHandled(fresh.map((m) => m.id));
+    const messages = fresh.map((m) => m.id);
+    store.markHandled(messages);
     store.update(id, { status: ended ? "closed" : "open" });
-    setWorking(id, ended ? null : "mine");
-    if (sent.delivery === "queued" && !ended) queued.set(sent.queuedMessage.id, id);
+    if (sent.delivery === "queued") queued.set(sent.queuedMessage.id, { id, messages });
+    else advance(id, messages, STEP.working);
   }
 
   const queues = new Map<string, Promise<unknown>>();
@@ -249,41 +247,63 @@ export default async function plugin(bb: BbPluginApi) {
       changed();
     }
   }
-  function report(error: unknown) {
+  function fail(error: unknown) {
     connectionError = error instanceof Error ? error.message : String(error);
     bb.log.error(connectionError);
     changed();
   }
 
+  // ---- How far messages got ----
+
+  /** Received messages reached that step here. */
+  function advance(id: string, messages: string[], step: number): void {
+    store.advance(messages, step);
+    changed();
+    void report(id);
+  }
+  /** Tells the sender. What does not get through goes out with the next step or connection. */
+  async function report(id: string): Promise<void> {
+    const row = existing(id);
+    if (row.status === "closed") return;
+    await Promise.all(store.unreported(id, me).map(async (message) => {
+      // Noted first, or a second call would send it again. The relay allows only so many events a minute.
+      store.setReported(message.id, message.step);
+      try {
+        await connectionOf(row).report(id, message.id, message.step);
+      } catch (error) {
+        store.setReported(message.id, STEP.sent);
+        bb.log.warn(`The sender does not know yet how far their message got: ${(error as Error).message}`);
+      }
+    }));
+  }
+  // Messages by the entry in bb's queue that brings them to a busy agent. It gets a turn of its own after the current one.
+  const queued = new Map<string, { id: string; messages: string[] }>();
+  function leaveQueue(entry: string, step: number): void {
+    const batch = queued.get(entry);
+    if (batch && queued.delete(entry)) advance(batch.id, batch.messages, step);
+  }
+  bb.events.on("message.dispatched", ({ entry }) => leaveQueue(entry.id, STEP.working));
+  // The user took it out of the queue, so the agent never gets it.
+  bb.events.on("message.cancelled", ({ entry }) => leaveQueue(entry.id, STEP.done));
+  function agentStopped(threadId: string): void {
+    const waiting = new Set([...queued.values()].flatMap(({ messages }) => messages));
+    for (const { id, work_thread_id } of store.conversations()) {
+      if (work_thread_id !== threadId) continue;
+      const finished = store.unfinished(id, me).filter((message) => !waiting.has(message));
+      if (finished.length > 0) advance(id, finished, STEP.done);
+    }
+  }
+  bb.events.on("thread.idle", ({ thread }) => agentStopped(thread.id));
+  bb.events.on("thread.failed", ({ thread }) => agentStopped(thread.id));
+
   // ---- Whose move it is ----
 
-  // Which side's agent is working on the next message, by conversation.
-  const working = new Map<string, { side: "mine" | "theirs"; timer?: ReturnType<typeof setTimeout> }>();
-  function setWorking(id: string, side: "mine" | "theirs" | null): void {
-    clearTimeout(working.get(id)?.timer);
-    if (!side) working.delete(id);
-    else working.set(id, { side, timer: side === "theirs" ? setTimeout(() => setWorking(id, null), ANSWER_MS) : undefined });
-    changed();
-  }
-  bb.onDispose(() => working.forEach(({ timer }) => clearTimeout(timer)));
-  // Conversations by the queued message that brings them to a busy agent. It gets a turn of its own after the current one.
-  const queued = new Map<string, string>();
-  bb.events.on("message.dispatched", ({ entry }) => {
-    const id = queued.get(entry.id);
-    if (id && queued.delete(entry.id) && existing(id).status !== "closed") setWorking(id, "mine");
-  });
-  const agentStopped = ({ thread }: { thread: { id: string } }) => {
-    for (const [id, { side }] of working)
-      if (side === "mine" && store.conversation(id)?.work_thread_id === thread.id) setWorking(id, null);
-  };
-  bb.events.on("thread.idle", agentStopped);
-  bb.events.on("thread.failed", agentStopped);
   // If the user wrote to the agent during a pause, the answer that waits may go on now.
   bb.events.on("thread.idle", ({ thread }) => {
     if (connection !== "online") return;
     for (const row of store.conversations())
       if (row.work_thread_id === thread.id && row.status === "paused" && row.host === host)
-        void inOrder(row.id, () => deliver(row.id)).catch(report);
+        void inOrder(row.id, () => deliver(row.id)).catch(fail);
   });
 
   // bb marks a thread unread after every turn. While the agents talk and the next move is the other
@@ -342,8 +362,9 @@ export default async function plugin(bb: BbPluginApi) {
       status: "open", work_thread_id: thread.id, rules,
       plain_since: Math.floor(Date.now() / 1000) * 1000,
     });
-    store.markHandled(incoming.map((m) => m.id));
-    setWorking(id, "mine");
+    const messages = incoming.map((m) => m.id);
+    store.markHandled(messages);
+    advance(id, messages, STEP.working);
     return thread.id;
   }
 
@@ -371,7 +392,6 @@ export default async function plugin(bb: BbPluginApi) {
     store.addMessage(row.id, await connectionOf(row).post(row.id, { type: "stop", text }), true);
   }
   function close(id: string): void {
-    setWorking(id, null);
     store.markHandled(store.messages(id, true).map((m) => m.id));
     store.update(id, { status: "closed" });
   }
@@ -391,7 +411,7 @@ export default async function plugin(bb: BbPluginApi) {
           await disconnect(id).catch((error: Error) => bb.log.warn(`Not disconnected yet: ${error.message}`));
     });
 
-  /** After a break: delivers what is still waiting, and disconnects threads that went away meanwhile. */
+  /** After a break: delivers and reports what is still waiting, and disconnects threads that went away meanwhile. */
   async function catchUp(on: string): Promise<void> {
     const live = store.conversations().flatMap(({ id, host, status, work_thread_id: threadId }) =>
       host === on && threadId && (status === "open" || status === "paused") ? [{ id, threadId }] : []);
@@ -399,14 +419,17 @@ export default async function plugin(bb: BbPluginApi) {
       threadIds: [...new Set(live.map(({ threadId }) => threadId))], archived: false, includeHidden: true, limit: 200,
     });
     const present = new Set(threads.map((thread) => thread.id));
+    // Their turns may have ended while nobody listened.
+    for (const { id, status } of threads) if (status === "idle" || status === "error") agentStopped(id);
+    for (const row of store.conversations()) if (row.host === on) void report(row.id);
     for (const { id, threadId } of live)
-      void (present.has(threadId) ? inOrder(id, () => deliver(id)) : disconnect(id)).catch(report);
+      void (present.has(threadId) ? inOrder(id, () => deliver(id)) : disconnect(id)).catch(fail);
   }
 
   // Invitations on their way, in case the relay's answer to one gets lost and only the invitation itself comes back.
   const starting = new Map<string, { row: Omit<ConversationRow, "hidden" | "continued_at">; anchor: Anchor }>();
 
-  async function receive(from: string, channel: string, messages: Incoming[]): Promise<void> {
+  async function receive(from: string, channel: string, messages: Incoming[], reports: Report[]): Promise<void> {
     if (!/^[A-Za-z0-9_-]{1,128}$/.test(channel)) throw new Error("Invalid Buzz conversation ID");
     const isNew = !store.conversation(channel);
     if (isNew) {
@@ -443,8 +466,15 @@ export default async function plugin(bb: BbPluginApi) {
       if (row.status === "invited" || message.author === me) close(channel);
       break;
     }
-    if (isNew) await announce(channel);
-    await deliver(channel);
+    for (const { message, author, step } of reports)
+      if (author === existing(channel).peer && store.message(message)?.author === me) store.advance([message], step);
+    try {
+      if (isNew) await announce(channel);
+      await deliver(channel);
+    } finally {
+      // Not before: a message that the agent gets at once needs one report, not two.
+      void report(channel);
+    }
   }
 
   let watched = new Set<string>();
@@ -460,8 +490,8 @@ export default async function plugin(bb: BbPluginApi) {
     const added = channels.filter((channel) => !watched.has(channel));
     if (added.length === 0) return;
     for (const channel of added) watched.add(channel);
-    await active.watchMessages([...watched], (channel, messages) => {
-      void inOrder(channel, () => receive(from, channel, messages)).catch(report);
+    await active.watchMessages([...watched], (channel, messages, reports) => {
+      void inOrder(channel, () => receive(from, channel, messages, reports)).catch(fail);
     });
   }
 
@@ -495,7 +525,7 @@ export default async function plugin(bb: BbPluginApi) {
         changed();
       });
       watched = new Set();
-      const history = Promise.race([closed, catchUp(to).catch(report).then(() =>
+      const history = Promise.race([closed, catchUp(to).catch(fail).then(() =>
         // The relay knows which conversations exist there; ones from another relay would be refused.
         active.watchInvitations((channels) =>
           watch(to, active, channels.filter((channel) => store.conversation(channel)?.status !== "closed")),
@@ -504,7 +534,7 @@ export default async function plugin(bb: BbPluginApi) {
       replayed = history.catch(() => {});
       await history;
       for (const message of store.withoutFiles(to))
-        void inOrder(message.conversation_id, () => fetchFiles(existing(message.conversation_id), message)).catch(report);
+        void inOrder(message.conversation_id, () => fetchFiles(existing(message.conversation_id), message)).catch(fail);
       changed();
       return await closed;
     } finally {
@@ -631,7 +661,6 @@ export default async function plugin(bb: BbPluginApi) {
           store.addMessage(id, { ...opening, files: attached }, true, anchor);
           starting.delete(id);
         });
-        setWorking(id, waiting_for === "peer" ? "theirs" : null);
         setNextMove(threadId, waiting_for);
         return text(`Invited ${nameOf(peer)}. Conversation ${id}. Replies arrive here. Only buzz_send shares further messages and files. ${REPORTING}`);
       }).catch(failure);
@@ -659,7 +688,6 @@ export default async function plugin(bb: BbPluginApi) {
         const attached = await keepAll(id, await uploadAll(active, paths));
         const sent = await active.post(id, { type: "say", text: message, files: attached });
         store.addMessage(id, { ...sent, files: attached }, true, anchor);
-        setWorking(id, waiting_for === "peer" ? "theirs" : null);
         setNextMove(threadId, waiting_for);
         return text("Sent.");
       })).catch(failure);
@@ -680,7 +708,7 @@ export default async function plugin(bb: BbPluginApi) {
       status: row.status,
       hidden: row.hidden === 1,
       threadId: row.work_thread_id,
-      working: row.host === host ? (working.get(row.id)?.side ?? null) : null,
+      progress: row.host === host && row.status === "open" ? store.progress(row.id, me) : null,
       messageCount: count,
       last: last && { mine: last.author === me, text: last.text },
       updatedAt: last?.created_at ?? row.created_at,

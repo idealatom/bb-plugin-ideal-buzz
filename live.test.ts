@@ -1,5 +1,7 @@
 // Local copies of the plugin talk through a real relay. Needs the key of a relay admin:
 //   BUZZ_LIVE_HOST=buzz.example.com BUZZ_LIVE_ADMIN_KEY=<hex> npx vitest run live.test.ts
+// Everything happens faster here than a relay allows by default. Start it with BUZZ_RATE_LIMIT_HUMAN_MESSAGES_PER_MIN,
+// BUZZ_RATE_LIMIT_HUMAN_API_CALLS_PER_MIN and BUZZ_RATE_LIMIT_HUMAN_WS_EVENTS_PER_SEC set to 1000.
 import { randomBytes } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -42,7 +44,7 @@ async function person(name: string, secretKey: string) {
     } as any,
   });
   await plugin(bb);
-  const service = harness.behavior.runService("buzz");
+  let service = harness.behavior.runService("buzz");
   const rpc = (method: string, input: unknown = null) => harness.behavior.callRpc(method, input) as Promise<any>;
   const tool = async (threadId: string, toolName: string, input: unknown) => {
     const result: any = await harness.behavior.callAgentTool(toolName, { waiting_for: "peer", ...(input as object) }, { threadId, projectId: "proj" } as any);
@@ -52,12 +54,19 @@ async function person(name: string, secretKey: string) {
   const answer = (threadId: string, lastAssistantText: string) =>
     harness.behavior.emitThreadEvent("thread.idle", { thread: makeThreadResponse({ id: threadId }), lastAssistantText });
   const online = () => vi.waitFor(async () => expect((await rpc("state")).connection).toBe("online"), { timeout: 15_000 });
-  const close = async () => {
+  const leave = async () => {
     service.controller.abort();
     await service.done;
+  };
+  const comeBack = async () => {
+    service = harness.behavior.runService("buzz");
+    await online();
+  };
+  const close = async () => {
+    await leave();
     await harness.lifecycle.dispose();
   };
-  return { rpc, tool, answer, spawned, sent, stopped, online, close };
+  return { rpc, tool, answer, spawned, sent, stopped, online, leave, comeBack, close };
 }
 const eventually = (check: () => void | Promise<void>) => vi.waitFor(check, { timeout: 15_000, interval: 50 });
 
@@ -285,6 +294,32 @@ describe.skipIf(!host || !adminKey)("people over a real relay", () => {
     await eventually(() => expect(peter.sent.at(-1)).toMatchObject({ threadId, text: expect.stringContaining("sent while away") }));
     expect(peter.sent.filter((m) => m.text.includes("sent while away"))).toHaveLength(1);
     await peter.rpc("stop", { id });
+  });
+
+  it("shows the sender how far a message got, whoever was away meanwhile", async () => {
+    await alice.tool("steps", "buzz_start", { to: peterName, topic: "Steps", message: "Hi" });
+    const { id } = await invited("Steps");
+    const shows = (progress: string | null) => eventually(async () =>
+      expect((await alice.rpc("state")).conversations.find((c: any) => c.id === id).progress).toBe(progress));
+    await shows("delivered");
+    const { threadId } = await peter.rpc("accept", { id, projectId: "p2", rules: "r" });
+    await shows("theirs");
+    await peter.answer(threadId, "Nothing to say");
+    await shows(null);
+
+    await peter.leave();
+    await alice.tool("steps", "buzz_send", { conversation: id, message: "Are you there?" });
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    await shows("sent");
+    await peter.comeBack();
+    await shows("theirs");
+
+    await alice.leave();
+    await peter.answer(threadId, "Nothing to say");
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    await alice.comeBack();
+    await shows(null);
+    await alice.rpc("stop", { id });
   });
 
   it("ignores what the same identity starts in another bb", async () => {
