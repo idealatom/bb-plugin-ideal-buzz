@@ -64,6 +64,8 @@ const MIGRATIONS = [
   `CREATE TABLE profiles (
     host TEXT NOT NULL, pubkey TEXT NOT NULL, name TEXT NOT NULL, picture TEXT, PRIMARY KEY (host, pubkey))`,
   `ALTER TABLE conversations ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0`,
+  // A pause used to begin before there was anything to continue with. Now a waiting message begins it.
+  `UPDATE conversations SET status = 'open' WHERE status = 'paused'`,
 ];
 
 export class Store {

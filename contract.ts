@@ -32,6 +32,7 @@ const conversation = z.object({
   rules: z.string(),
   /** Who opened it: this bb ("out") or the other person ("in"). */
   direction: z.enum(["out", "in"]),
+  /** Paused: the agent has reached its limit, and a message for it waits until the user continues. */
   status: z.enum(["invited", "open", "paused", "closed"]),
   /** Cleared from the list of ended ones. Its thread still shows it. */
   hidden: z.boolean(),

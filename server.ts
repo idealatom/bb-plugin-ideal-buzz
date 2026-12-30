@@ -46,7 +46,7 @@ export default async function plugin(bb: BbPluginApi) {
     messageLimit: {
       type: "number",
       label: "Pause after",
-      description: "Messages your agent may send before it waits for you to continue. 0 means no limit. For everyone you have not set it for on the Buzz page.",
+      description: "After that many messages from your agent, the next answer waits until you click Continue. 0 means no limit. For everyone you have not set it for on the Buzz page.",
       experimental_schema: terms.shape.messageLimit,
       default: 10,
     },
@@ -155,6 +155,13 @@ export default async function plugin(bb: BbPluginApi) {
     }
   }
 
+  /** Calls the user to a thread where no turn of the agent ends, so that bb would not do it. */
+  async function callUser(id: string, title: string, body: string, threadId: string): Promise<void> {
+    await notify(id, title, body, threadId);
+    // Unread, it stays so until they have seen it.
+    await bb.sdk.threads.markUnread({ threadId }).finally(() => readBefore.delete(threadId));
+  }
+
   /** Saves a file where the user and the agent can open it. */
   async function keep(id: string, file: RemoteFile, data: Uint8Array): Promise<StoredFile> {
     // A folder of its own keeps the name as it was, also next to another file with that name.
@@ -201,14 +208,21 @@ export default async function plugin(bb: BbPluginApi) {
     const fresh = store.messages(id, true);
     if (!fresh.length) return;
     const ended = fresh.some((m) => m.type === "stop");
-    if (row.status === "paused" && !ended) return;
+    const { messageLimit } = store.terms(row.peer);
+    if (messageLimit > 0 && row.sent >= messageLimit && !ended) {
+      setWorking(id, null);
+      if (row.status === "paused") return;
+      // Before the agent wakes up, or its turn would be paid for whether the user continues or not.
+      store.update(id, { status: "paused" });
+      return callUser(id, `Continue with ${nameOf(row.peer)}?`, `${row.topic}. Your agent has sent ${messageLimit} messages.`, row.work_thread_id);
+    }
     const sent = await bb.sdk.threads.send({
       threadId: row.work_thread_id,
       mode: "queue-if-active",
       input: await incomingInput(row, fresh),
     });
     store.markHandled(fresh.map((m) => m.id));
-    if (ended) store.update(id, { status: "closed" });
+    store.update(id, { status: ended ? "closed" : "open" });
     setWorking(id, ended ? null : "mine");
     if (sent.delivery === "queued" && !ended) queued.set(sent.queuedMessage.id, id);
   }
@@ -329,9 +343,7 @@ export default async function plugin(bb: BbPluginApi) {
     } catch (error) {
       return notify(id, invited, `${topic}. It could not be accepted automatically: ${(error as Error).message}`);
     }
-    await notify(id, `${nameOf(peer)} started a conversation`, topic, threadId);
-    // bb counts a new thread as read, though the user has not seen this one. Unread, it stays so until they have.
-    await bb.sdk.threads.markUnread({ threadId }).finally(() => readBefore.delete(threadId));
+    await callUser(id, `${nameOf(peer)} started a conversation`, topic, threadId);
   }
 
   // ---- Receiving ----
@@ -376,14 +388,6 @@ export default async function plugin(bb: BbPluginApi) {
 
   // Invitations on their way, in case the relay's answer to one gets lost and only the invitation itself comes back.
   const starting = new Map<string, { row: Omit<ConversationRow, "hidden">; anchor: Anchor }>();
-  /** Counts a message of this side's agent. True when it was the last one before a pause, which only the user ends. */
-  function countSent({ id, sent, peer, work_thread_id }: ConversationRow): boolean {
-    const { messageLimit } = store.terms(peer);
-    const paused = messageLimit > 0 && sent + 1 >= messageLimit;
-    store.update(id, { sent: sent + 1, ...(paused && { status: "paused" as const }) });
-    if (paused) setNextMove(work_thread_id!, "user");
-    return paused;
-  }
 
   async function receive(from: string, channel: string, messages: Incoming[]): Promise<void> {
     if (!/^[A-Za-z0-9_-]{1,128}$/.test(channel)) throw new Error("Invalid Buzz conversation ID");
@@ -420,7 +424,7 @@ export default async function plugin(bb: BbPluginApi) {
       const anchor = message.type === "start" ? starting.get(channel)?.anchor : undefined;
       if (!store.addMessage(channel, message, message.author === me, anchor)) continue;
       // Our own message is new here only when the relay's answer to it got lost.
-      if (message.type === "say" && message.author === me && row.status !== "invited") countSent(row);
+      if (message.type === "say" && message.author === me && row.status !== "invited") store.update(channel, { sent: row.sent + 1 });
       if (message.type !== "stop") continue;
       if (row.status === "invited" || message.author === me) close(channel);
       break;
@@ -589,8 +593,7 @@ export default async function plugin(bb: BbPluginApi) {
         unchanged(active);
         const linked = store.linkedConversation(threadId, peer, on!);
         if (linked) {
-          const action = linked.status === "paused" ? "Wait for your user to resume it." : "Use buzz_send to continue.";
-          throw new Error(`Already linked to ${nameOf(peer)} in conversation ${linked.id}. Nothing sent. ${action}`);
+          throw new Error(`Already linked to ${nameOf(peer)} in conversation ${linked.id}. Nothing sent. Use buzz_send to continue.`);
         }
         const uploads = await uploadAll(active, paths);
         const id = await active.createChannel(topic, peer);
@@ -636,19 +639,17 @@ export default async function plugin(bb: BbPluginApi) {
       return ready().then((active) => inOrder(id, async () => {
         const row = existing(id);
         if (row.work_thread_id !== threadId) throw new Error("This conversation belongs to another thread.");
-        if (row.status !== "open") throw new Error(`This conversation is ${row.status}.`);
+        if (row.status !== "open" && row.status !== "paused") throw new Error(`This conversation is ${row.status}.`);
         const anchor = await prepareSend(threadId);
         connectionOf(row);
         unchanged(active);
         const attached = await keepAll(id, await uploadAll(active, paths));
         const sent = await active.post(id, { type: "say", text: message, files: attached });
         store.addMessage(id, { ...sent, files: attached }, true, anchor);
-        const paused = countSent(row);
-        setWorking(id, waiting_for === "peer" && !paused ? "theirs" : null);
+        store.update(id, { sent: row.sent + 1 });
+        setWorking(id, waiting_for === "peer" ? "theirs" : null);
         setNextMove(threadId, waiting_for);
-        return text(paused
-          ? "Sent. This was the last message before a pause. To send more, your user has to click Continue in this thread."
-          : "Sent.");
+        return text("Sent.");
       })).catch(failure);
     },
   });
@@ -784,7 +785,7 @@ export default async function plugin(bb: BbPluginApi) {
         const row = existing(id);
         if (row.status !== "paused") throw new Error("This conversation is not paused.");
         connectionOf(row);
-        store.update(id, { status: "open", sent: 0 });
+        store.update(id, { sent: 0 });
         await deliver(id);
         return { ok: true as const };
       });

@@ -239,12 +239,14 @@ it("lists a thread's messages both ways, with the beginning of their text but no
   expect(c.send).not.toHaveBeenCalled();
 });
 
-it("allows other peers and other threads but never duplicates a live link or bypasses a pause", async () => {
+it("allows other peers and other threads but never duplicates a live link", async () => {
   const c = await conversation({ messageLimit: 1 });
   await c.accept();
   expect(await c.start("Peter", [file])).toMatchObject({ isError: true, content: [{ text: expect.stringContaining("c1") }] });
   await c.share("one");
-  expect(await c.start("peter", [file])).toMatchObject({ isError: true, content: [{ text: expect.stringContaining("resume") }] });
+  relay.deliver([incoming("peter", "say", "Waits")]);
+  await vi.waitFor(async () => expect((await c.state()).status).toBe("paused"));
+  expect(await c.start("peter", [file])).toMatchObject({ isError: true, content: [{ text: expect.stringContaining("Already linked") }] });
   expect(relay.uploaded).toEqual([]);
   expect(await c.start("Rustam")).not.toHaveProperty("isError", true);
   expect(await c.start("Peter", [], "other")).not.toHaveProperty("isError", true);
@@ -495,11 +497,15 @@ it("knows whose agent is working on the next message", async () => {
   await c.share("For you", [], "work", "user");
   expect(await working()).toBeNull();
   await c.share("The last one before the pause");
-  expect(await c.state()).toMatchObject({ status: "paused", working: null });
+  expect(await c.state()).toMatchObject({ status: "open", working: "theirs" });
+  relay.deliver([incoming("peter", "say", "This has to wait")]);
+  await vi.waitFor(async () => expect(await c.state()).toMatchObject({ status: "paused", working: null }));
+  await c.resume();
+  expect(await c.state()).toMatchObject({ status: "open", working: "mine" });
 });
 
 it("calls the user only when their agent waits for them", async () => {
-  const c = await conversation({ messageLimit: 4 });
+  const c = await conversation({ messageLimit: 0 });
   await c.accept();
   c.asked("buzz");
   const turn = async (read: boolean, ...waiting: ("peer" | "user")[]) => {
@@ -512,10 +518,7 @@ it("calls the user only when their agent waits for them", async () => {
   expect(await turn(true, "peer")).toBe("quiet");
   expect(await turn(true, "peer", "user")).toBe("calls");
   expect(await turn(true)).toBe("calls");
-  expect(await turn(true, "peer")).toBe("calls"); // the limit paused the conversation
-  await c.resume();
   expect(await turn(false, "peer")).toBe("calls"); // an earlier result is still unread
-  await c.setPerson({ messageLimit: 0 });
   c.asked("user");
   expect(await turn(true, "peer")).toBe("calls"); // the answer to the user's own message
   c.asked("user", "buzz");
@@ -606,20 +609,75 @@ it("sends files only on the specified update and never reuses them later", async
   expect((await c.state()).status).toBe("closed");
 });
 
-it("pauses on the limit, holds updates and resumes in the same thread", async () => {
+it("does not wake the agent for an answer after the limit until the user continues", async () => {
+  const c = await conversation({ messageLimit: 2 });
+  await c.accept();
+  const seen = c.notifications().length;
+  const answer = async (text: string, count: number) => {
+    relay.deliver([incoming("peter", "say", text)]);
+    await vi.waitFor(async () => expect((await c.state()).messageCount).toBe(count));
+  };
+  await c.share("one");
+  await answer("Below the limit", 3);
+  expect(c.send).toHaveBeenCalledTimes(1);
+  await c.share("two");
+  await c.share("three"); // more in the same turn is fine
+  expect(relay.posted).toHaveLength(3);
+  expect((await c.state()).status).toBe("open"); // nothing waits yet, so there is nothing to continue with
+  await expect(c.resume()).rejects.toThrow("not paused");
+
+  await answer("First", 6);
+  await answer("Second", 7);
+  expect(c.send).toHaveBeenCalledTimes(1);
+  expect((await c.state()).status).toBe("paused");
+  expect(c.notifications().slice(seen)).toEqual([{ title: "Continue with Peter?", body: "Topic. Your agent has sent 2 messages.", threadId: "work" }]);
+  expect(c.markUnread).toHaveBeenCalledTimes(1);
+
+  await c.share("The user asked for this one");
+  expect(relay.posted).toHaveLength(4);
+  expect((await c.state()).status).toBe("paused");
+
+  await c.reconnect();
+  await vi.waitFor(async () => expect((await c.app()).connection).toBe("online"));
+  expect((await c.state()).status).toBe("paused");
+  expect(c.send).toHaveBeenCalledTimes(1);
+
+  await c.resume();
+  expect(c.send).toHaveBeenCalledTimes(2);
+  const passedOn = JSON.stringify(c.send.mock.lastCall);
+  expect(passedOn).toContain("First");
+  expect(passedOn).toContain("Second");
+  expect(await c.state()).toMatchObject({ status: "open", working: "mine" });
+  await c.share("four");
+  await answer("The count began again", 10);
+  expect(c.send).toHaveBeenCalledTimes(3);
+  expect(c.notifications().slice(seen)).toHaveLength(1);
+});
+
+it("can still be continued when passing the answer on fails, and hears of a disconnect during the pause", async () => {
   const c = await conversation({ messageLimit: 1 });
   await c.accept();
-  await Promise.all([c.share("one"), c.share("two", [file])]);
-  expect(relay.posted).toHaveLength(1);
-  expect(relay.uploaded).toEqual([]);
+  await c.share("one");
+  relay.deliver([incoming("peter", "say", "Answer")]);
+  await vi.waitFor(async () => expect((await c.state()).status).toBe("paused"));
+  c.send.mockRejectedValueOnce(new Error("bb is busy"));
+  await expect(c.resume()).rejects.toThrow("bb is busy");
   expect((await c.state()).status).toBe("paused");
-  relay.deliver([incoming("peter", "say", "follow-up")]);
-  await vi.waitFor(async () => expect((await c.state()).messageCount).toBe(3));
-  expect(c.send).not.toHaveBeenCalled();
-  await c.resume();
-  expect(c.send).toHaveBeenCalledTimes(1);
-  expect((await c.state()).status).toBe("open");
-  expect(c.spawn).toHaveBeenCalledTimes(1);
+  relay.deliver([incoming("peter", "stop", "Disconnected by the user.")]);
+  await vi.waitFor(async () => expect((await c.state()).status).toBe("closed"));
+  expect(JSON.stringify(c.send.mock.lastCall)).toContain("Answer");
+});
+
+it("calls the user for an answer that has to wait while the agent is still at work", async () => {
+  const c = await conversation({ messageLimit: 1 });
+  await c.accept();
+  c.asked("buzz");
+  await c.active(true);
+  await c.share("one");
+  relay.deliver([incoming("peter", "say", "Quick answer")]);
+  await vi.waitFor(() => expect(c.markUnread).toHaveBeenCalled());
+  await c.idle("Sent");
+  expect(c.markRead).not.toHaveBeenCalled();
 });
 
 it("allows unlimited updates when the limit is zero", async () => {
@@ -685,7 +743,7 @@ it("disconnects the conversations of a thread that is archived or deleted", asyn
 });
 
 it("does not let a message to one person hide that another conversation needs the user", async () => {
-  const c = await conversation({ messageLimit: 2 });
+  const c = await conversation();
   await c.accept();
   c.asked("buzz");
   await c.active(true);
@@ -694,10 +752,10 @@ it("does not let a message to one person hide that another conversation needs th
   const rustam = relay.channel;
   await c.idle("I need your decision");
   await c.active(true);
-  await c.share("The last one before the pause");
+  await c.share("Another question", [], "work", "user");
   const more = { conversation: rustam, message: "One more thing", files: [], waiting_for: "peer" };
   expect(await c.harness.behavior.callAgentTool("buzz_send", more, { threadId: "work", projectId: "p" })).not.toMatchObject({ isError: true });
-  await c.idle("Paused");
+  await c.idle("Two questions for you");
   expect(c.markRead).not.toHaveBeenCalled();
 });
 
@@ -765,22 +823,11 @@ it("finds its invitation again when the relay's answer to it got lost", async ()
 it("treats its own message that only comes back later like one the relay confirmed", async () => {
   const c = await conversation({ messageLimit: 1 });
   await c.accept();
-  c.asked("buzz");
-  await c.active(true);
   relay.silent = true;
   expect(await c.share("The last one before the pause")).toMatchObject({ isError: true });
-  const copy = incoming("me", "say", "The last one before the pause");
-  relay.deliver([copy]);
-  await vi.waitFor(async () => expect((await c.state()).status).toBe("paused"));
-  relay.silent = false;
-  expect(await c.start("Rustam")).not.toMatchObject({ isError: true });
-  await c.idle("Paused with Peter");
-  expect(c.markRead).not.toHaveBeenCalled();
-  relay.silent = true;
-  await c.setPerson({ messageLimit: 5 });
-  relay.deliver([copy, incoming("me", "say", "Another")]);
-  await vi.waitFor(async () => expect((await c.state()).messageCount).toBe(3));
-  expect((await c.state()).status).toBe("paused"); // only the user ends a pause
+  relay.deliver([incoming("me", "say", "The last one before the pause"), incoming("peter", "say", "Answer")]);
+  await vi.waitFor(async () => expect((await c.state()).status).toBe("paused")); // it counts
+  expect(c.send).not.toHaveBeenCalled();
   await expect(c.stop()).rejects.toThrow("no answer");
   relay.deliver([incoming("me", "stop", "Disconnected by the user.")]);
   await vi.waitFor(async () => expect((await c.state()).status).toBe("closed"));

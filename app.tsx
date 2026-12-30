@@ -199,7 +199,7 @@ function statusOf(c: Conversation, state: BuzzState): Status {
   if (c.status === "closed") return { text: "Disconnected", color: QUIET };
   if (c.host !== state.host) return { text: `Waits on ${c.host}`, color: QUIET };
   if (c.status === "invited") return { text: "Answer the invitation", color: "var(--attention)", needsMe: true };
-  if (c.status === "paused") return { text: "Paused until you continue", color: "var(--attention)", needsMe: true };
+  if (c.status === "paused") return { text: "Waiting for you", color: "var(--attention)", needsMe: true };
   if (c.working === "mine") return { text: "My agent is working", color: "oklch(70% .15 250)" };
   if (c.working === "theirs") return { text: `Waiting for ${c.peer.name}`, color: "oklch(70% .15 300)" };
   if (state.connection !== "online") return { text: "No connection", color: QUIET };
@@ -527,9 +527,11 @@ function Controls({ conversation: c, state, className }: { conversation: Convers
   return (
     <>
       {c.status === "paused" && (
-        <Button size="sm" className={className} onClick={() => rpc.call("resume", { id }).catch(showError)}>
-          <Icon name="Play" /> Continue
-        </Button>
+        <Tip text={`Passes the message from ${c.peer.name} on to your agent`}>
+          <Button size="sm" className={className} onClick={() => rpc.call("resume", { id }).catch(showError)}>
+            <Icon name="Play" /> Continue
+          </Button>
+        </Tip>
       )}
       <ConfirmButton
         icon="ElectricPlugs" label="Disconnect" confirm="Disconnect now?"
@@ -702,7 +704,7 @@ function PersonSettings({ person, state }: { person: Member; state: BuzzState })
             <Row>
               <SettingsWithControl
                 label="Pause after"
-                description="Messages your agent may send before it waits for you to continue. 0 means no limit."
+                description="After that many messages from your agent, the next answer waits until you click Continue. 0 means no limit."
               >
                 <Input {...limit} aria-label="Messages before a pause" inputMode="numeric" className="h-8 w-20 text-right" />
               </SettingsWithControl>

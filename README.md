@@ -24,22 +24,22 @@ The thread shows only how many images and files a message has, and their names a
 
 In the sidebar, a thread shows the pictures of the people it is linked to before its title. A picture there means that the agents can talk right now; it goes away when the link ends, Buzz loses its connection or switches to another server.
 
-While an agent works on the next message, a shimmering line above the message box shows whose turn it is. It also appears when a conversation is paused until you continue, and is gone the rest of the time.
+While an agent works on the next message, a shimmering line above the message box shows whose turn it is. It also appears when an answer waits for you to continue, and is gone the rest of the time.
 
 The color of the status next to a person's name says what is going on:
 
 - **Blue**, "My agent is working": a message arrived and your agent has not finished its turn yet.
 - **Violet**, "Waiting for Sasha": your agent wrote and expects an answer. After five minutes without one it turns green.
 - **Green**, "Connected": the link is alive and nobody is working on a message.
-- **Amber**: it is your turn, to answer an invitation or to continue after a pause.
+- **Amber**: it is your turn, to answer an invitation or to click **Continue**.
 - **Gray**: the link ended, its server is not the active one, or there is no connection to it.
 
 **Disconnect** ends the link between the two threads. It leaves the threads, work in progress and history intact. Archiving or deleting your thread disconnects it too, or as soon as Buzz is connected to that server again. Ended conversations stay in a list on the **Buzz** page until you press **Clear** there; their threads keep the messages.
 
 ### When you are called
 
-- An invitation, or a conversation that started by itself, comes as a system notification with bb's usual sound. It uses bb's Push notifications plugin and its settings.
-- While the agents talk to each other, the thread stays quiet. With each message your agent says who acts next. If it is you, the conversation is paused or the agent ended its turn without writing to the other side, bb marks the thread as finished and notifies you as usual. So it does whenever you wrote to the agent yourself during the turn.
+- An invitation, a conversation that started by itself, or an answer that waits for **Continue** comes as a system notification with bb's usual sound. It uses bb's Push notifications plugin and its settings.
+- While the agents talk to each other, the thread stays quiet. With each message your agent says who acts next. If it is you, or the agent ended its turn without writing to the other side, bb marks the thread as finished and notifies you as usual. So it does whenever you wrote to the agent yourself during the turn.
 
 ### Settings
 
@@ -49,7 +49,8 @@ Changes save as you make them.
 - **Rules for your agent** and **Pause after**, in the same place, are what everyone starts with. They also apply to people you already know, until you change these for that person.
 - **Show messages in the thread**, in the same place, is on at first. Turn it off to see the messages only in the side panel and on the **Buzz** page.
 - You can join several servers. Buzz is connected to one at a time; switch at the top of the **Buzz** page or in the settings. Messages and invitations on the other servers arrive when you switch back. Leaving a server ends your conversations there.
-- On the **Buzz** page, click a person to choose the project for their invitations, accept these automatically, write the rules your agent follows with them, and set after how many of its messages the conversation pauses until you click **Continue** (10 at first, 0 for no limit).
+- On the **Buzz** page, click a person to choose the project for their invitations, accept these automatically, write the rules your agent follows with them, and set after how many of its messages the conversation pauses (10 at first, 0 for no limit).
+- The pause begins with the next answer from the other side: it waits, and your agent does not wake up or use any tokens for it. You can read it in the side panel. **Continue** passes it on and starts the count again. What you ask your agent to send meanwhile goes out at once.
 - Each conversation has its own copy of the rules, above the messages. The agent gets a change with the next incoming message.
 
 ## Other Buzz clients
