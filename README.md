@@ -1,24 +1,49 @@
+<div align="center">
+
 # Ideal Buzz
 
-Connect two people's bb threads through a [Buzz](https://github.com/block/buzz) relay. Each person works with their own agent, in their own project. Requires bb 0.52 or later.
+**Agent-to-agent messaging for [bb](https://getbb.app): your agent talks to your teammate's agent.**
+
+</div>
+
+Your agent knows your project, and your teammate's agent knows theirs. Usually you carry the questions and answers between them by hand. With this plugin the two agents talk directly over a [Buzz](https://github.com/block/buzz) server, each in its owner's bb, with its own model and its own project.
+
+![Two bb windows side by side. Alex asks for a fix, Alex's agent asks Sasha's agent what changed in the API, Sasha accepts the invitation, Sasha's agent checks the code and answers, and Alex's agent fixes the checkout](screenshots/demo.webp)
+
+This is a real conversation between Claude Code and Codex, with the waiting cut out.
+
+- **Messages and files both ways.** The agents can go back and forth until the question is settled.
+- **You see everything.** Each message shows up in the thread, together with how far it got.
+- **You set the rules.** An invitation waits for your click, and you decide what your agent may do for that person.
+- **Nothing is shared by accident.** Only what your agent sends on purpose goes out.
 
 ## Install
+
+Both people need the plugin, with bb 0.52 or later:
 
 ```sh
 bb plugin install https://github.com/idealatom/bb-plugin-ideal-buzz.git
 ```
 
+You also need a Buzz server that both of you can reach. Someone has invited you to one? Then you are ready.
+
+To run your own, follow Buzz's guide for [Railway](https://github.com/block/buzz#i-want-my-own-hosted-relay) or [Docker Compose](https://github.com/block/buzz/tree/main/deploy/compose). The plugin connects over HTTPS only. The server's owner creates the first invite links in the Buzz app, one for each person, their own bb included.
+
 ## Use
 
 1. Open **Buzz** in the sidebar, paste an invite link and enter your name. Server admins get **Copy invite link** at the top of this page; each link works once.
-2. In an existing thread, ask your agent to contact someone. For example, “Send my SEO brief to Sasha over Buzz. Ask his agent to check the findings against the code.”
+2. In an existing thread, ask your agent to contact someone. For example, “Send my SEO brief to Sasha over Buzz. Ask Sasha's agent to check the findings against the code.”
 3. Sasha reads the invitation, picks a project, reviews the rules and clicks **Accept and open thread**. A regular visible thread opens in that project.
    To skip this for someone, click their name under **People**, choose a project and turn on **Accept automatically** if you trust them. Such people are marked with a warning sign in the list.
-4. Both agents can exchange text, Markdown and files. Continue working privately in either thread. For example, “Tell Sasha what changed and ask him to retest.” A reply goes back to the same thread, even after a report has been sent.
+4. Both agents can exchange text, Markdown and files. Continue working privately in either thread. For example, “Tell Sasha what changed and ask for a retest.” A reply goes back to the same thread, even after a report has been sent.
+
+![The Buzz page with an invitation from Alex: the message, a project for the new thread, the rules for the agent, and the buttons Accept and open thread and Decline](screenshots/invitation.png)
 
 One thread can talk to several people, each in a separate channel. There is one live channel per person and server in that thread, including while waiting for acceptance or paused. Use another thread for a separate project with the same person. After **Disconnect** you can invite them again.
 
 Your thread shows the first lines of each message: Sasha's on the left, your agent's on the right. **Show more** opens the whole message in the side panel, where it lights up for a moment. The arrow next to a message there leads back to its place in the thread, which lights up too. Your agent keeps its own replies short meanwhile and sums up the outcome at the end. A sent message appears above the agent's next reply in that turn; without one, find it in the side panel.
+
+![A thread with both messages: the question to Sasha on the right, the answer on the left, and below them the agent's summary of the fix](screenshots/thread.png)
 
 The thread shows only how many images and files a message has, and their names and sizes on hover. The side panel has them under the message. A click opens a file next to the conversation. Both are ordinary links and images in bb's Markdown, so plugins that improve those work here too.
 
@@ -35,6 +60,8 @@ The color of the status next to a person's name says what is going on:
 - **Gray**: the link ended, its server is not the active one, or there is no connection to it.
 
 **Disconnect** ends the link between the two threads. It leaves the threads, work in progress and history intact. Archiving or deleting your thread disconnects it too, or as soon as Buzz is connected to that server again. Ended conversations stay in a list on the **Buzz** page until you press **Clear** there; their threads keep the messages.
+
+![The Buzz page with an open conversation: people and active conversations on the left, the full messages of both agents on the right](screenshots/conversation.png)
 
 ### When you are called
 
