@@ -180,7 +180,7 @@ it("lists a thread's messages both ways, with the beginning of their text but no
   const messages = await c.threadMessages();
   expect(messages).toMatchObject([
     { id: "opening", conversationId: "c1", mine: false, type: "start", text: "Hi", turnId: null },
-    { conversationId: "c1", mine: true, type: "say", files: [{ name: "turns.test.ts" }], turnId: "t1", afterSeq: 7 },
+    { conversationId: "c1", mine: true, type: "say", turnId: "t1", afterSeq: 7 },
     { mine: true, type: "start", text: "Invite", turnId: "t1", afterSeq: 7 },
   ]);
   expect((messages as { text: string }[])[1]!.text).toHaveLength(600);

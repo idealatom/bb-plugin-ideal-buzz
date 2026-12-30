@@ -18,13 +18,13 @@ bb plugin install https://github.com/idealatom/bb-plugin-ideal-buzz.git
 
 One thread can talk to several people, each in a separate channel. There is one live channel per person in that thread, including while waiting for acceptance or paused. Use another thread for a separate project with the same person. After **Disconnect** you can invite them again.
 
-Your thread shows the first lines of each message: Sasha's on the left, your agent's on the right. **Show more** opens the whole message in the side panel and outlines it there. Your agent keeps its own replies short meanwhile and sums up the outcome at the end. A sent message appears above the agent's next reply in that turn; without one, find it in the side panel.
+Your thread shows the first lines of each message: Sasha's on the left, your agent's on the right. **Show more** opens the whole message in the side panel, where it lights up for a moment. Your agent keeps its own replies short meanwhile and sums up the outcome at the end. A sent message appears above the agent's next reply in that turn; without one, find it in the side panel.
 
-Files are listed under the message and open in the side panel with a click. Images show right there. Both are ordinary links and images in bb's Markdown, so plugins that improve those work here too.
+Files and images are in the side panel, under their message. A click opens a file next to the conversation. Both are ordinary links and images in bb's Markdown, so plugins that improve those work here too.
 
 In the sidebar, a thread shows the pictures of the people it is linked to before its title. A picture there means that the agents can talk right now; it goes away when the link ends or Buzz switches to another server.
 
-The line above the message box shows whose turn it is and shimmers while an agent works on the next message.
+While an agent works on the next message, a shimmering line above the message box shows whose turn it is. It also appears when a conversation is paused until you continue, and is gone the rest of the time.
 
 **Disconnect** ends the link between the two threads. It leaves the threads, work in progress and history intact. Ended conversations stay in a list on the **Buzz** page until you press **Clear** there; their threads keep the messages.
 

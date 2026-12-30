@@ -16,7 +16,10 @@
     "name": "Ideal Buzz",
     "description": "Connect two people's bb threads so their agents can exchange messages and files.",
     "branding": {
-      "icon": "MessageSquare"
+      "icon": "./icon.svg",
+      "experimental_icons": {
+        "bee": "./icon.svg"
+      }
     },
     "server": "./server.ts",
     "app": "./app.tsx",

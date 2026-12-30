@@ -107,7 +107,7 @@ describe.skipIf(!host || !adminKey)("people over a real relay", () => {
     const { id } = await invited("SEO audit");
     expect(started.text).toContain(id);
     expect(await alice.rpc("threadMessages", { threadId: "audit" })).toMatchObject([
-      { conversationId: id, mine: true, type: "start", files: [{ name: "spec.md" }], turnId: "t1", afterSeq: 7 },
+      { conversationId: id, mine: true, type: "start", turnId: "t1", afterSeq: 7 },
     ]);
     expect(peter.spawned).toHaveLength(0);
     const { threadId } = await peter.rpc("accept", { id, projectId: "p2", rules: "Ask before editing" });
@@ -173,8 +173,8 @@ describe.skipIf(!host || !adminKey)("people over a real relay", () => {
       conversation: id, message: "Found", files: [report],
     })).toMatchObject({ isError: false });
     expect(await peter.rpc("threadMessages", { threadId })).toMatchObject([
-      { conversationId: id, mine: false, type: "start", files: [{ name: "orders.tsv" }] },
-      { conversationId: id, mine: true, type: "say", files: [{ name: "отчёт.txt" }] },
+      { conversationId: id, mine: false, type: "start" },
+      { conversationId: id, mine: true, type: "say" },
     ]);
     await eventually(() => expect(alice.sent.at(-1)?.threadId).toBe("lookup"));
     expect(alice.spawned).toHaveLength(before);

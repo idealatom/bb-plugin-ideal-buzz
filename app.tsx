@@ -10,6 +10,7 @@ import {
   experimental_useAppPanel as useAppPanel,
   experimental_useConversationOutline as useConversationOutline,
   experimental_useFixedTabTarget as useFixedTabTarget,
+  experimental_usePluginId as usePluginId,
   experimental_useRpcQuery as useRpcQuery,
   Markdown,
   useBbNavigate,
@@ -254,12 +255,9 @@ function ConversationItem({ conversation, state, selected, onClick }: {
 /** What the side panel shows: a conversation and, if a line in the thread was clicked, the message to scroll to. */
 type Target = { conversation: string; message: string | null };
 
-/** A ring around the message itself, whoever wrote it. */
-const FLASH: Keyframe[] = [
-  { boxShadow: "0 0 0 2px var(--ring)" },
-  { boxShadow: "0 0 0 2px var(--ring)", offset: 0.6 },
-  { boxShadow: "0 0 0 2px transparent" },
-];
+/** The message lights up, whoever wrote it, and goes back to its own color. */
+const LIT = "color-mix(in oklab, var(--foreground) 28%, var(--background))";
+const FLASH: Keyframe[] = [{ backgroundColor: LIT, offset: 0 }, { backgroundColor: LIT, offset: 0.35 }];
 
 function Transcript({ conversation, state, target, className }: {
   conversation: Conversation;
@@ -273,12 +271,19 @@ function Transcript({ conversation, state, target, className }: {
   const wanted = useRef<HTMLDivElement>(null);
   const loaded = data !== undefined;
   useEffect(() => {
-    if (!list.current || !wanted.current) return;
-    const view = list.current.getBoundingClientRect();
-    const { top } = wanted.current.getBoundingClientRect();
-    // The ring is enough when the message's first line is already in view.
-    if (top < view.top || top + 32 > view.bottom) wanted.current.scrollIntoView({ block: "start" });
-    wanted.current.animate(FLASH, 1800);
+    const message = wanted.current;
+    if (!list.current || !message) return;
+    const view = list.current;
+    // Watched while it is lit: images below it appear a moment later and push it up.
+    const reveal = new ResizeObserver(() => {
+      const { top, bottom } = view.getBoundingClientRect();
+      const start = message.getBoundingClientRect().top;
+      // The light is enough when the message's first line is already in view.
+      if (start < top || start + 32 > bottom) message.scrollIntoView({ block: "start" });
+    });
+    reveal.observe(view.firstElementChild!);
+    message.animate(FLASH, { duration: 2000, easing: "ease-out" }).onfinish = () => reveal.disconnect();
+    return () => reveal.disconnect();
   }, [target, loaded]);
   if (error) return <p className="p-3 text-sm text-destructive">{error.message}</p>;
   return (
@@ -289,6 +294,7 @@ function Transcript({ conversation, state, target, className }: {
           <Bubble
             key={message.id}
             message={message}
+            threadId={conversation.threadId}
             route={<Route mine={message.mine} peer={peer} state={state} />}
             state={state}
             textRef={message.id === target?.message ? wanted : undefined}
@@ -311,7 +317,7 @@ const fileUrl = (path: string) => `file://${path.split("/").map(encodeURICompone
  * The files of a message, apart from its text. They are links and images in bb's own Markdown, so plugins
  * that improve links and images in the chat do so here. A click opens a file in bb's side panel.
  */
-function Files({ files, state }: { files: SharedFile[]; state: BuzzState }) {
+function Files({ files, threadId, state }: { files: SharedFile[]; threadId: string | null; state: BuzzState }) {
   const navigate = useBbNavigate();
   if (files.length === 0) return null;
   const target = (path: string) => ({ kind: "host" as const, hostId: state.machine!, path });
@@ -343,7 +349,14 @@ function Files({ files, state }: { files: SharedFile[]; state: BuzzState }) {
           >
             <Icon name="Paperclip" className="size-3.5 shrink-0 text-muted-foreground" />
             {path
-              ? <Markdown content={`${label(file)}(${fileUrl(path)})`} className="min-w-0 wrap-anywhere" />
+              ? (
+                <Markdown
+                  content={`${label(file)}(${fileUrl(path)})`}
+                  className="min-w-0 wrap-anywhere"
+                  // Without a thread around, as on the Buzz page, bb would show a link to a file as plain text.
+                  experimental_document={threadId === null ? undefined : { threadId, rootPath: "/", target: { kind: "thread-storage", threadId, path: name } }}
+                />
+              )
               : <span className="min-w-0 wrap-anywhere text-muted-foreground">{name}</span>}
             <span className="shrink-0 text-xs text-muted-foreground">{fileSize(size)}</span>
           </div>
@@ -353,8 +366,9 @@ function Files({ files, state }: { files: SharedFile[]; state: BuzzState }) {
   );
 }
 
-function Bubble({ message, route, state, textRef }: {
+function Bubble({ message, route, threadId, state, textRef }: {
   message: Message;
+  threadId: string | null;
   route: ReactNode;
   state: BuzzState;
   textRef?: Ref<HTMLDivElement>;
@@ -397,7 +411,7 @@ function Bubble({ message, route, state, textRef }: {
         )}
       >
         <Markdown content={message.text} />
-        <Files files={message.files} state={state} />
+        <Files files={message.files} threadId={threadId} state={state} />
       </div>
     </div>
   );
@@ -843,7 +857,9 @@ const MIN_DETAIL_WIDTH = 320;
 
 function BuzzPanels({ children: [sidebar, detail] }: { children: [ReactNode, ReactNode] }) {
   const container = useRef<HTMLDivElement>(null);
-  const [width, setWidth] = useState(DEFAULT_WIDTH);
+  const saved = `${usePluginId()}:list-width`;
+  const [width, setWidth] = useState(() => Number(localStorage.getItem(saved)) || DEFAULT_WIDTH);
+  useEffect(() => localStorage.setItem(saved, String(width)), [saved, width]);
   const [max, setMax] = useState(MAX_WIDTH);
   useEffect(() => {
     const observer = new ResizeObserver(([entry]) => {
@@ -1148,7 +1164,7 @@ function ThreadSection({ threadId }: ExperimentalThreadContextCardProps) {
 
 const isLive = (c: Conversation) => c.status === "open" || c.status === "paused";
 
-/** One line above the composer for each running conversation; the side panel shows the messages. */
+/** One line above the composer for each conversation where the agents are at work or the user has to step in. */
 function RunningConversations() {
   const { scope } = useComposer();
   const { state } = useBuzz();
@@ -1156,7 +1172,7 @@ function RunningConversations() {
   if (scope.kind !== "thread" || !state) return null;
   return (
     <>
-      {ofThread(state, scope.threadId).filter(isLive).map((c) => (
+      {ofThread(state, scope.threadId).filter((c) => c.working || statusOf(c, state).needsMe).map((c) => (
         // The same look as bb's own lines above the composer.
         <section
           key={c.id}
@@ -1244,7 +1260,7 @@ function MessageCard({ conversation, message, state }: {
 }) {
   const panel = useAppPanel();
   const { peer } = conversation;
-  const { mine, files } = message;
+  const { mine } = message;
   return (
     <div
       className={cn(
@@ -1266,7 +1282,6 @@ function MessageCard({ conversation, message, state }: {
           Show more
         </span>
       </button>
-      <Files files={files} state={state} />
     </div>
   );
 }
@@ -1357,7 +1372,7 @@ export default definePluginApp((app) => {
   app.slots.navPanel({
     id: "buzz",
     title: "Buzz",
-    icon: "MessageSquare",
+    icon: "ideal-buzz/bee",
     path: "buzz",
     component: BuzzPage,
     experimental_useBadge: useAttentionBadge,
@@ -1377,7 +1392,7 @@ export default definePluginApp((app) => {
   app.slots.experimental_tab({
     ...THREAD_TAB,
     title: "Buzz",
-    icon: "MessageSquare",
+    icon: "ideal-buzz/bee",
     layout: "flush",
     useVisible: ({ threadId }) => ofThread(useBuzz().state, threadId).length > 0,
     component: ThreadTab,
