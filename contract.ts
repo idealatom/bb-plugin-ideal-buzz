@@ -5,12 +5,21 @@ const person = z.object({ pubkey: z.string(), name: z.string() });
 
 export type Person = z.infer<typeof person>;
 
-/** Someone on the relay and what to do with their invitations. */
-const member = person.extend({
+const rules = z.string().max(8000);
+
+/** How this side deals with one person. */
+const terms = z.object({
+  /** Where their accepted invitations open. */
   projectId: z.string().nullable(),
-  rules: z.string(),
   autoAccept: z.boolean(),
+  /** What the agent is told in new conversations with them. */
+  rules,
+  /** Messages the agent may send before it waits for its user; 0 for no limit. */
+  messageLimit: z.number().int().min(0).max(1000),
 });
+export type Terms = z.infer<typeof terms>;
+
+const member = person.extend(terms.shape);
 export type Member = z.infer<typeof member>;
 
 const conversation = z.object({
@@ -25,6 +34,8 @@ const conversation = z.object({
   /** The local working thread. Incoming invitations have none before acceptance. */
   threadId: z.string().nullable(),
   messageCount: z.number(),
+  /** The latest message, shortened. */
+  last: z.object({ mine: z.boolean(), text: z.string() }).nullable(),
   updatedAt: z.number(),
 });
 export type Conversation = z.infer<typeof conversation>;
@@ -41,20 +52,19 @@ const message = z.object({
 });
 export type Message = z.infer<typeof message>;
 
-/** A message as the thread shows it: that it came or went, not what it says. */
+/** A message as the thread shows it: only the beginning of its text. */
 const threadMessage = z.object({
   id: z.string(),
   conversationId: z.string(),
   mine: z.boolean(),
   type: message.shape.type,
+  text: z.string(),
   files: z.array(z.string()),
   /** Where this side's agent sent it from. */
   turnId: z.string().nullable(),
   afterSeq: z.number().nullable(),
 });
 export type ThreadMessage = z.infer<typeof threadMessage>;
-
-const rules = z.string().max(8000);
 
 const id = z.object({ id: z.string() }).strict();
 const ok = z.object({ ok: z.literal(true) });
@@ -67,7 +77,6 @@ const state = z.object({
   canInvite: z.boolean(),
   people: z.array(member),
   conversations: z.array(conversation),
-  rules: z.string(),
   /** Pictures as data URLs, by pubkey; people without one are missing. */
   pictures: z.record(z.string(), z.string()),
 });
@@ -88,16 +97,21 @@ export const rpcContract = {
       .strict(),
     output: ok,
   },
-  setPicture: { input: z.object({ picture: z.string().nullable() }).strict(), output: ok },
+  leave: { input: z.null(), output: ok },
+  setProfile: {
+    input: z
+      .object({ name: z.string().trim().min(1).max(60), picture: z.string().nullable() })
+      .partial()
+      .strict(),
+    output: ok,
+  },
   invite: { input: z.null(), output: z.object({ url: z.string() }) },
   accept: {
     input: z.object({ id: z.string(), projectId: z.string(), rules }).strict(),
     output: z.object({ threadId: z.string() }),
   },
   setPerson: {
-    input: z
-      .object({ pubkey: z.string(), projectId: z.string().nullable(), rules, autoAccept: z.boolean() })
-      .strict(),
+    input: z.object({ pubkey: z.string(), change: terms.partial().strict() }).strict(),
     output: ok,
   },
   setRules: { input: z.object({ id: z.string(), rules }).strict(), output: ok },

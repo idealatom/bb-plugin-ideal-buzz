@@ -1,6 +1,7 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import type { Incoming, MessageType, RemoteFile } from "./buzz.js";
-import type { ThreadMessage } from "./contract.js";
+import type { Terms, ThreadMessage } from "./contract.js";
+import { DEFAULT_RULES } from "./prompts.js";
 
 type Database = ReturnType<BbPluginApi["storage"]["database"]>;
 
@@ -17,8 +18,7 @@ export type ConversationRow = {
   sent: number;
   created_at: number;
 };
-/** The user's settings for one person's invitations; without own rules the common ones apply. */
-export type PersonRow = { pubkey: string; project_id: string | null; rules: string | null; auto_accept: 0 | 1 };
+const DEFAULT_TERMS: Terms = { projectId: null, autoAccept: false, rules: DEFAULT_RULES, messageLimit: 10 };
 export type StoredFile = RemoteFile & { path?: string };
 export type MessageRow = {
   id: string;
@@ -57,6 +57,7 @@ const MIGRATIONS = [
   `ALTER TABLE messages ADD COLUMN after_seq INTEGER`,
   `CREATE TABLE people (
     pubkey TEXT PRIMARY KEY, project_id TEXT, rules TEXT, auto_accept INTEGER NOT NULL)`,
+  `ALTER TABLE people ADD COLUMN message_limit INTEGER`,
 ];
 
 export class Store {
@@ -67,15 +68,27 @@ export class Store {
     storage.migrate(this.#db, MIGRATIONS);
   }
 
-  person(pubkey: string): PersonRow {
-    const row = this.#db.prepare("SELECT * FROM people WHERE pubkey = ?").get(pubkey) as PersonRow | undefined;
-    return row ?? { pubkey, project_id: null, rules: null, auto_accept: 0 };
+  terms(pubkey: string): Terms {
+    const row = this.#db.prepare("SELECT * FROM people WHERE pubkey = ?").get(pubkey) as
+      | { project_id: string | null; rules: string | null; auto_accept: 0 | 1; message_limit: number | null }
+      | undefined;
+    if (!row) return DEFAULT_TERMS;
+    return {
+      projectId: row.project_id,
+      autoAccept: row.auto_accept === 1,
+      rules: row.rules ?? DEFAULT_TERMS.rules,
+      messageLimit: row.message_limit ?? DEFAULT_TERMS.messageLimit,
+    };
   }
 
-  setPerson(row: PersonRow): void {
+  /** Values left at their default are not stored, so that a better default reaches everyone. */
+  setTerms(pubkey: string, { projectId, autoAccept, rules, messageLimit }: Terms): void {
     this.#db
-      .prepare("INSERT OR REPLACE INTO people (pubkey, project_id, rules, auto_accept) VALUES (@pubkey, @project_id, @rules, @auto_accept)")
-      .run(row);
+      .prepare("INSERT OR REPLACE INTO people (pubkey, project_id, rules, auto_accept, message_limit) VALUES (?, ?, ?, ?, ?)")
+      .run(
+        pubkey, projectId, rules === DEFAULT_TERMS.rules ? null : rules, autoAccept ? 1 : 0,
+        messageLimit === DEFAULT_TERMS.messageLimit ? null : messageLimit,
+      );
   }
 
   conversations(): ConversationRow[] {
@@ -129,7 +142,7 @@ export class Store {
 
   threadMessages(threadId: string, me: string): ThreadMessage[] {
     const rows = this.#db.prepare(
-      `SELECT m.id, m.conversation_id AS conversationId, m.author, m.type, m.files,
+      `SELECT m.id, m.conversation_id AS conversationId, m.author, m.type, substr(m.text, 1, 600) AS text, m.files,
               m.turn_id AS turnId, m.after_seq AS afterSeq
        FROM messages m JOIN conversations c ON c.id = m.conversation_id
        WHERE c.work_thread_id = ? ORDER BY m.seq`,
@@ -164,12 +177,14 @@ export class Store {
     for (const id of ids) statement.run(id);
   }
 
-  activity(id: string): { count: number; updatedAt: number | null } {
-    return this.#db
+  activity(id: string): { count: number; last: Pick<MessageRow, "author" | "text" | "created_at"> | null } {
+    const row = this.#db
       .prepare(
-        `SELECT count(*) AS count, max(created_at) AS updatedAt
-         FROM messages WHERE conversation_id = @id`,
+        `SELECT author, substr(text, 1, 200) AS text, created_at,
+           (SELECT count(*) FROM messages WHERE conversation_id = @id) AS count
+         FROM messages WHERE conversation_id = @id ORDER BY seq DESC LIMIT 1`,
       )
-      .get({ id }) as { count: number; updatedAt: number | null };
+      .get({ id }) as (Pick<MessageRow, "author" | "text" | "created_at"> & { count: number }) | undefined;
+    return { count: row?.count ?? 0, last: row ?? null };
   }
 }

@@ -19,7 +19,7 @@ async function person(name: string, secretKey: string) {
   const stopped: string[] = [];
   const { bb, harness } = createFakePluginHost({
     pluginId: "ideal-buzz",
-    settings: { secretKey, displayName: name },
+    settings: { secretKey },
     sdk: {
       threads: {
         events: { list: async () => [{ seq: 7, scope: { kind: "turn", turnId: "t1" } }] },
@@ -43,7 +43,7 @@ async function person(name: string, secretKey: string) {
   const service = harness.behavior.runService("buzz");
   const rpc = (method: string, input: unknown = null) => harness.behavior.callRpc(method, input) as Promise<any>;
   const tool = async (threadId: string, toolName: string, input: unknown) => {
-    const result: any = await harness.behavior.callAgentTool(toolName, input, { threadId, projectId: "proj" } as any);
+    const result: any = await harness.behavior.callAgentTool(toolName, { waiting_for: "peer", ...(input as object) }, { threadId, projectId: "proj" } as any);
     return { text: result.content[0].text as string, isError: result.isError === true };
   };
   /** The agent of a thread ends its turn with this text. */

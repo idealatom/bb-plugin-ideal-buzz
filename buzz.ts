@@ -91,7 +91,7 @@ export class BuzzClient {
   #host: string;
   #ws: WebSocket | null = null;
   #acks = new Map<string, (ok: boolean, detail: string) => void>();
-  #subs = new Map<string, { backlog: NostrEvent[] | null; on: (events: NostrEvent[]) => void }>();
+  #subs = new Map<string, { backlog: NostrEvent[] | null; on: (events: NostrEvent[]) => void; loaded: () => void }>();
   #messageSubs = 0;
 
   constructor(host: string, secretKeyHex: string) {
@@ -174,6 +174,7 @@ export class BuzzClient {
     const events = entry.backlog.sort((a, b) => a.created_at - b.created_at);
     entry.backlog = null;
     if (events.length > 0) entry.on(events);
+    entry.loaded();
   }
 
   #send(verb: "AUTH" | "EVENT", event: NostrEvent): Promise<string> {
@@ -192,14 +193,16 @@ export class BuzzClient {
     });
   }
 
-  /** Stored events arrive as one batch, oldest first; live ones arrive one by one. */
-  #subscribe(id: string, filter: object, on: (events: NostrEvent[]) => void): void {
-    this.#subs.set(id, { backlog: [], on });
-    this.#ws!.send(JSON.stringify(["REQ", id, filter]));
+  /** Stored events arrive as one batch, oldest first, before this resolves; live ones arrive one by one. */
+  #subscribe(id: string, filter: object, on: (events: NostrEvent[]) => void): Promise<void> {
+    return new Promise((loaded) => {
+      this.#subs.set(id, { backlog: [], on, loaded });
+      this.#ws!.send(JSON.stringify(["REQ", id, filter]));
+    });
   }
 
   watchMembers(on: (members: Member[]) => void): void {
-    this.#subscribe("members", { kinds: [KIND.members] }, (events) => {
+    void this.#subscribe("members", { kinds: [KIND.members] }, (events) => {
       const latest = events.at(-1)!;
       on(
         latest.tags
@@ -209,8 +212,8 @@ export class BuzzClient {
     });
   }
 
-  watchProfiles(on: (pubkey: string, profile: Profile) => void): void {
-    this.#subscribe("profiles", { kinds: [KIND.profile] }, (events) => {
+  watchProfiles(on: (pubkey: string, profile: Profile) => void): Promise<void> {
+    return this.#subscribe("profiles", { kinds: [KIND.profile] }, (events) => {
       for (const event of events) {
         try {
           const { name, picture } = JSON.parse(event.content) as Record<string, unknown>;
@@ -224,7 +227,7 @@ export class BuzzClient {
   }
 
   watchInvitations(on: (channels: string[]) => void): void {
-    this.#subscribe(
+    void this.#subscribe(
       "invitations",
       { kinds: [KIND.addedToChannel], "#p": [this.pubkey] },
       (events) => on(events.flatMap((event) => tag(event, "h") ?? [])),
@@ -235,7 +238,7 @@ export class BuzzClient {
   watchMessages(channels: string[], on: (channel: string, messages: Incoming[]) => void): void {
     const previous = `messages:${this.#messageSubs}`;
     const next = `messages:${++this.#messageSubs}`;
-    this.#subscribe(next, { kinds: [KIND.message], "#h": channels }, (events) => {
+    void this.#subscribe(next, { kinds: [KIND.message], "#h": channels }, (events) => {
       const byChannel = new Map<string, Incoming[]>();
       for (const event of events) {
         const message = parseMessage(event);
