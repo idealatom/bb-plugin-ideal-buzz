@@ -191,13 +191,13 @@ function statusOf(c: Conversation, state: BuzzState): Status {
   return { text: "Connected", color: "var(--success)" };
 }
 
-/** bb's tooltip in neutral colors. The system's one, from `title`, does not show up in the app. */
+/** bb's own tooltip, the theme colors it. The system's one, from `title`, does not show up in the app. */
 function Tip({ text, align, children }: { text: string; align?: "start"; children: ReactElement }) {
   return (
     <TooltipProvider delayDuration={200}>
       <Tooltip>
         <TooltipTrigger asChild>{children}</TooltipTrigger>
-        <TooltipContent align={align} className="whitespace-pre-line border border-border bg-popover text-popover-foreground">{text}</TooltipContent>
+        <TooltipContent align={align} className="whitespace-pre-line">{text}</TooltipContent>
       </Tooltip>
     </TooltipProvider>
   );
