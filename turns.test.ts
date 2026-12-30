@@ -123,6 +123,7 @@ async function conversation(terms: Partial<Terms> = {}) {
     accept: () => behavior.callRpc("accept", { id, projectId: "p", rules: "Only review" }),
     stop: () => behavior.callRpc("stop", { id }),
     resume: () => behavior.callRpc("resume", { id }),
+    setSettings: (values: Partial<Terms>) => behavior.setSettings(values),
     person: async () => (await app()).people.find((p) => p.pubkey === "peter")!,
     conversations: async () => (await app()).conversations,
     setRules: (rules: string) => behavior.callRpc("setRules", { id, rules }),
@@ -346,6 +347,18 @@ it("saves each of a person's settings on its own and uses them in new conversati
   expect((await c.conversations()).map((row) => [row.peer.name, row.direction, row.rules]).sort()).toEqual([
     ["Peter", "in", DEFAULT_RULES], ["Peter", "out", "Own"], ["Rustam", "out", DEFAULT_RULES],
   ]);
+});
+
+it("starts everyone with the plugin's settings until the user changes them for that person", async () => {
+  const c = await conversation();
+  await c.setSettings({ rules: "Ours", messageLimit: 1 });
+  expect(await c.person()).toMatchObject({ rules: "Ours", messageLimit: 1 });
+  await c.setPerson({ rules: "Own", projectId: "docs" });
+  await c.setSettings({ rules: "Newer", messageLimit: 5 });
+  expect(await c.person()).toMatchObject({ rules: "Own", messageLimit: 5, projectId: "docs" });
+  await c.start("Rustam");
+  expect((await c.conversations()).find((row) => row.peer.name === "Rustam")?.rules).toBe("Newer");
+  await expect(c.setSettings({ messageLimit: -1 })).rejects.toThrow();
 });
 
 it("takes the user's name and picture from the relay and changes them there", async () => {

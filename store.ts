@@ -1,7 +1,6 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import type { Incoming, MessageType, Profile, RemoteFile } from "./buzz.js";
-import type { SharedFile, Terms, ThreadMessage } from "./contract.js";
-import { DEFAULT_RULES } from "./prompts.js";
+import type { DefaultTerms, SharedFile, Terms, ThreadMessage } from "./contract.js";
 
 type Database = ReturnType<BbPluginApi["storage"]["database"]>;
 
@@ -21,7 +20,6 @@ export type ConversationRow = {
   /** Cleared from the list. The row stays, or the server would bring an old invitation back. */
   hidden: 0 | 1;
 };
-const DEFAULT_TERMS: Terms = { projectId: null, autoAccept: false, rules: DEFAULT_RULES, messageLimit: 10 };
 export type StoredFile = RemoteFile & { path?: string };
 export const shared = ({ name, size, path }: StoredFile): SharedFile => ({ name, size, path: path ?? null });
 export type MessageRow = {
@@ -70,8 +68,10 @@ const MIGRATIONS = [
 
 export class Store {
   #db: Database;
+  defaults: DefaultTerms;
 
-  constructor(storage: BbPluginApi["storage"]) {
+  constructor(storage: BbPluginApi["storage"], defaults: DefaultTerms) {
+    this.defaults = defaults;
     this.#db = storage.database();
     storage.migrate(this.#db, MIGRATIONS);
   }
@@ -106,22 +106,21 @@ export class Store {
     const row = this.#db.prepare("SELECT * FROM people WHERE pubkey = ?").get(pubkey) as
       | { project_id: string | null; rules: string | null; auto_accept: 0 | 1; message_limit: number | null }
       | undefined;
-    if (!row) return DEFAULT_TERMS;
     return {
-      projectId: row.project_id,
-      autoAccept: row.auto_accept === 1,
-      rules: row.rules ?? DEFAULT_TERMS.rules,
-      messageLimit: row.message_limit ?? DEFAULT_TERMS.messageLimit,
+      projectId: row?.project_id ?? null,
+      autoAccept: row?.auto_accept === 1,
+      rules: row?.rules ?? this.defaults.rules,
+      messageLimit: row?.message_limit ?? this.defaults.messageLimit,
     };
   }
 
-  /** Values left at their default are not stored, so that a better default reaches everyone. */
+  /** Values left at their default are not stored, so that a change of the default reaches everyone. */
   setTerms(pubkey: string, { projectId, autoAccept, rules, messageLimit }: Terms): void {
     this.#db
       .prepare("INSERT OR REPLACE INTO people (pubkey, project_id, rules, auto_accept, message_limit) VALUES (?, ?, ?, ?, ?)")
       .run(
-        pubkey, projectId, rules === DEFAULT_TERMS.rules ? null : rules, autoAccept ? 1 : 0,
-        messageLimit === DEFAULT_TERMS.messageLimit ? null : messageLimit,
+        pubkey, projectId, rules === this.defaults.rules ? null : rules, autoAccept ? 1 : 0,
+        messageLimit === this.defaults.messageLimit ? null : messageLimit,
       );
   }
 

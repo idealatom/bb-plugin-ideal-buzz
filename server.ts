@@ -5,8 +5,8 @@ import { userInfo } from "node:os";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { BuzzClient, parseInvite, parsePicture, type Incoming, type Member, type Profile, type RemoteFile } from "./buzz.js";
-import { rpcContract, type Conversation } from "./contract.js";
-import { REPORTING, conversationPrompt, heading, type PromptMessage } from "./prompts.js";
+import { rpcContract, terms, type Conversation, type DefaultTerms } from "./contract.js";
+import { DEFAULT_RULES, REPORTING, conversationPrompt, heading, type PromptMessage } from "./prompts.js";
 import { Store, shared, type ConversationRow, type MessageRow, type StoredFile } from "./store.js";
 
 export { rpcContract };
@@ -22,6 +22,8 @@ const failure = (error: unknown) => ({
   isError: true,
 });
 
+const defaultTerms = ({ rules, messageLimit }: DefaultTerms): DefaultTerms => ({ rules, messageLimit });
+
 export default async function plugin(bb: BbPluginApi) {
   const settings = bb.settings.define({
     messagesInThread: {
@@ -30,6 +32,21 @@ export default async function plugin(bb: BbPluginApi) {
       description: "The first lines of each Buzz message, between your agent's replies. The side panel has all of them either way.",
       default: true,
     },
+    rules: {
+      type: "string",
+      label: "Rules for your agent",
+      description: "For everyone whose rules you have not changed on the Buzz page. Each new conversation gets its own copy.",
+      experimental_multiline: true,
+      experimental_schema: terms.shape.rules,
+      default: DEFAULT_RULES,
+    },
+    messageLimit: {
+      type: "number",
+      label: "Pause after",
+      description: "Messages your agent may send before it waits for you to continue. 0 means no limit. For everyone you have not set it for on the Buzz page.",
+      experimental_schema: terms.shape.messageLimit,
+      default: 10,
+    },
     secretKey: {
       type: "string",
       label: "Identity key",
@@ -37,10 +54,11 @@ export default async function plugin(bb: BbPluginApi) {
       secret: true,
     },
   });
-  if (!(await settings.get()).secretKey)
+  const saved = await settings.get();
+  if (!saved.secretKey)
     await settings.experimental_set({ secretKey: randomBytes(32).toString("hex") });
 
-  const store = new Store(bb.storage);
+  const store = new Store(bb.storage, defaultTerms(saved));
   // One server is active: connected and shown. The others keep their conversations until it is their turn.
   let host = (await bb.storage.kv.get<string>("host")) ?? null;
   let servers = (await bb.storage.kv.get<string[]>("servers")) ?? (host ? [host] : []);
@@ -111,6 +129,8 @@ export default async function plugin(bb: BbPluginApi) {
     });
   settings.onChange((next, previous) => {
     if (next.secretKey !== previous.secretKey) reconnect();
+    store.defaults = defaultTerms(next);
+    changed();
   });
 
   // ---- Talking to threads ----

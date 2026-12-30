@@ -8,7 +8,7 @@ export type Person = z.infer<typeof person>;
 const rules = z.string().max(8000);
 
 /** How this side deals with one person. */
-const terms = z.object({
+export const terms = z.object({
   /** Where their accepted invitations open. */
   projectId: z.string().nullable(),
   autoAccept: z.boolean(),
@@ -18,6 +18,8 @@ const terms = z.object({
   messageLimit: z.number().int().min(0).max(1000),
 });
 export type Terms = z.infer<typeof terms>;
+/** The terms that a person has from the plugin's settings until the user changes them for that person. */
+export type DefaultTerms = Pick<Terms, "rules" | "messageLimit">;
 
 const member = person.extend(terms.shape);
 export type Member = z.infer<typeof member>;

@@ -46,6 +46,7 @@ The color of the status next to a person's name says what is going on:
 Changes save as you make them.
 
 - The gear on the **Buzz** page opens your name, picture and servers. The name and picture are the same on every server.
+- **Rules for your agent** and **Pause after**, in the same place, are what everyone starts with. They also apply to people you already know, until you change these for that person.
 - **Show messages in the thread**, in the same place, is on at first. Turn it off to see the messages only in the side panel and on the **Buzz** page.
 - You can join several servers. Buzz is connected to one at a time; switch at the top of the **Buzz** page or in the settings. Messages and invitations on the other servers arrive when you switch back. Leaving a server ends your conversations there.
 - On the **Buzz** page, click a person to choose the project for their invitations, accept these automatically, write the rules your agent follows with them, and set after how many of its messages the conversation pauses until you click **Continue** (10 at first, 0 for no limit).
