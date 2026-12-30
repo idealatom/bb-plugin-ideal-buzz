@@ -58,6 +58,7 @@
     "vitest": "^3.2.7"
   },
   "private": true,
+  "license": "MIT",
   "scripts": {
     "build": "bb plugin build",
     "test": "vitest run",
