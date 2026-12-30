@@ -1252,6 +1252,21 @@ const STYLE = `
   @media (prefers-reduced-motion: reduce) { [${WORKING}]::after { display: none; } }
 `;
 
+/** How many images and other files a message has; the side panel shows them. */
+function FileCounts({ files }: { files: SharedFile[] }) {
+  const images = files.filter(isImage).length;
+  const counts = [
+    { icon: "ideal-buzz/image", count: images, label: images === 1 ? "image" : "images" },
+    { icon: "Paperclip", count: files.length - images, label: files.length - images === 1 ? "file" : "files" },
+  ];
+  return counts.filter(({ count }) => count > 0).map(({ icon, count, label }) => (
+    <span key={icon} title={`${count} ${label}`} className="flex items-center gap-1">
+      <Icon name={icon} className="size-3.5" />
+      {count}
+    </span>
+  ));
+}
+
 /** The beginning of a message, on the same side as in the side panel, which a click opens at that message. */
 function MessageCard({ conversation, message, state }: {
   conversation: Conversation;
@@ -1264,8 +1279,8 @@ function MessageCard({ conversation, message, state }: {
   return (
     <div
       className={cn(
-        "flex w-[85%] min-w-0 flex-col rounded-lg border px-3 py-2 text-sm text-foreground hover:bg-state-hover",
-        mine ? "self-end border-transparent bg-state-active" : "self-start border-border",
+        "flex w-[85%] min-w-0 flex-col rounded-lg border border-border px-3 py-2 text-sm text-foreground hover:bg-state-hover",
+        mine ? "self-end" : "self-start",
       )}
     >
       <button
@@ -1278,8 +1293,9 @@ function MessageCard({ conversation, message, state }: {
           <Route mine={mine} peer={peer} state={state} />
         </span>
         <span className="line-clamp-2 wrap-anywhere">{plain(message.text)}</span>
-        <span className="self-end text-xs text-muted-foreground underline-offset-4 group-hover:text-foreground group-hover:underline">
-          Show more
+        <span className="flex w-full items-center gap-2.5 text-xs text-muted-foreground">
+          <FileCounts files={message.files} />
+          <span className="ml-auto underline-offset-4 group-hover:text-foreground group-hover:underline">Show more</span>
         </span>
       </button>
     </div>

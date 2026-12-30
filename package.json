@@ -18,7 +18,8 @@
     "branding": {
       "icon": "./icon.svg",
       "experimental_icons": {
-        "bee": "./icon.svg"
+        "bee": "./icon.svg",
+        "image": "./image.svg"
       }
     },
     "server": "./server.ts",

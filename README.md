@@ -20,7 +20,7 @@ One thread can talk to several people, each in a separate channel. There is one 
 
 Your thread shows the first lines of each message: Sasha's on the left, your agent's on the right. **Show more** opens the whole message in the side panel, where it lights up for a moment. Your agent keeps its own replies short meanwhile and sums up the outcome at the end. A sent message appears above the agent's next reply in that turn; without one, find it in the side panel.
 
-Files and images are in the side panel, under their message. A click opens a file next to the conversation. Both are ordinary links and images in bb's Markdown, so plugins that improve those work here too.
+The thread shows only how many images and files a message has. The side panel has them under the message. A click opens a file next to the conversation. Both are ordinary links and images in bb's Markdown, so plugins that improve those work here too.
 
 In the sidebar, a thread shows the pictures of the people it is linked to before its title. A picture there means that the agents can talk right now; it goes away when the link ends or Buzz switches to another server.
 

@@ -176,12 +176,16 @@ export class Store {
 
   threadMessages(threadId: string, me: string): ThreadMessage[] {
     const rows = this.#db.prepare(
-      `SELECT m.id, m.conversation_id AS conversationId, m.author, m.type, substr(m.text, 1, 600) AS text,
+      `SELECT m.id, m.conversation_id AS conversationId, m.author, m.type, substr(m.text, 1, 600) AS text, m.files,
               m.turn_id AS turnId, m.after_seq AS afterSeq
        FROM messages m JOIN conversations c ON c.id = m.conversation_id
        WHERE c.work_thread_id = ? ORDER BY m.seq`,
-    ).all(threadId) as (Omit<ThreadMessage, "mine"> & { author: string })[];
-    return rows.map(({ author, ...row }) => ({ ...row, mine: author === me }));
+    ).all(threadId) as (Omit<ThreadMessage, "files" | "mine"> & { files: string; author: string })[];
+    return rows.map(({ author, files, ...row }) => ({
+      ...row,
+      mine: author === me,
+      files: (JSON.parse(files) as StoredFile[]).map(shared),
+    }));
   }
 
   messages(conversationId: string, unhandledOnly = false): MessageRow[] {

@@ -67,6 +67,7 @@ const threadMessage = z.object({
   mine: z.boolean(),
   type: message.shape.type,
   text: z.string(),
+  files: z.array(file),
   /** Where this side's agent sent it from. */
   turnId: z.string().nullable(),
   afterSeq: z.number().nullable(),
