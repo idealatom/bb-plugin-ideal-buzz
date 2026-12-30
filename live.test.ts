@@ -24,6 +24,7 @@ async function person(name: string, secretKey: string) {
       system: { config: async () => ({ primaryHostId: "here" }) },
       threads: {
         events: { list: async () => [{ seq: 7, scope: { kind: "turn", turnId: "t1" } }] },
+        list: async ({ threadIds }: any) => threadIds.map((id: string) => makeThreadResponse({ id })),
         get: async ({ threadId }: any) => makeThreadResponse({ id: threadId, projectId: "proj", environmentId: "env" }),
         spawn: async (args: any) => {
           spawned.push(args);

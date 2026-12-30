@@ -11,6 +11,7 @@ const relay = vi.hoisted(() => ({
   count: 0,
   posted: [] as { type: string; text: string; files?: unknown[] }[],
   postedTo: [] as string[],
+  channel: "",
   watched: [] as string[],
   /** Comes in while the invitation is still being sent, if its channel is watched by then. */
   quickReply: null as unknown,
@@ -18,7 +19,18 @@ const relay = vi.hoisted(() => ({
   lost: false,
   uploaded: [] as string[],
   online: true,
+  /** The relay stores messages, but its answers get lost. */
+  silent: false,
   refused: "",
+  /** Servers that let the user sign in and then hang up. */
+  hangsUp: "",
+  /** Servers that never get as far as the profiles. */
+  stuck: "",
+  /** Until these settle, the relay does not list past conversations or confirm a profile. */
+  history: null as Promise<void> | null,
+  publishing: null as Promise<void> | null,
+  /** Messages that the relay has besides the invitation. */
+  past: [] as unknown[],
   /** What each server keeps about this user. */
   profiles: {} as Record<string, { name: string; picture: string | null }>,
   deliver: (_messages: unknown[]) => {},
@@ -40,20 +52,28 @@ vi.mock("./buzz.js", async (original) => ({
     }
     close = () => this.#close("closed");
     async watchProfiles(on: (key: string, profile: { name: string }) => void) {
+      if (relay.hangsUp === this.host) this.#close("restricted");
+      if (relay.hangsUp === this.host || relay.stuck === this.host) await new Promise(() => {});
       if (relay.profiles[this.host]) on("me", relay.profiles[this.host]!);
       on("peter", { name: "Peter" });
       on("rustam", { name: "Rustam" });
     }
     watchMembers(on: (members: { pubkey: string }[]) => void) { on([{ pubkey: "peter" }, { pubkey: "rustam" }]); }
     async createChannel() { return `out${++relay.count}`; }
-    watchInvitations(on: (channels: string[]) => void) { on(["c1"]); }
+    async watchInvitations(on: (channels: string[]) => void | Promise<void>) {
+      await relay.history;
+      await on(["c1"]);
+    }
     watchMessages(channels: string[], on: (channel: string, messages: unknown[]) => void) {
       relay.watched = channels;
       relay.deliver = (messages) => on("c1", messages);
       relay.deliverTo = on;
-      relay.deliver([{ ...incoming("peter", "start", "Hi"), id: "opening" }]);
+      relay.deliver([{ ...incoming("peter", "start", "Hi"), id: "opening" }, ...relay.past]);
     }
-    async publishProfile(profile: { name: string; picture: string | null }) { relay.profiles[this.host] = profile; }
+    async publishProfile(profile: { name: string; picture: string | null }) {
+      await relay.publishing;
+      relay.profiles[this.host] = profile;
+    }
     async download() {
       if (relay.lost) throw new Error("connection lost");
       return Buffer.from("content");
@@ -66,6 +86,8 @@ vi.mock("./buzz.js", async (original) => ({
       if (!relay.online) throw new Error("offline");
       relay.posted.push(message);
       relay.postedTo.push(this.host);
+      relay.channel = channel;
+      if (relay.silent) throw new Error("no answer");
       if (relay.quickReply && relay.watched.includes(channel)) {
         relay.deliverTo(channel, [relay.quickReply]);
         await new Promise((resolve) => setTimeout(resolve, 20));
@@ -81,24 +103,35 @@ async function conversation(terms: Partial<Terms> = {}) {
   relay.quickReply = null;
   relay.uploaded = [];
   relay.online = true;
-  relay.refused = "";
+  relay.refused = relay.hangsUp = relay.stuck = "";
+  relay.silent = false;
   relay.lost = false;
+  relay.history = relay.publishing = null;
+  relay.past = [];
   relay.profiles = { "buzz.example.com": { name: "Me on the relay", picture: null } };
   const pending: { status: string }[] = [];
   const spawn = vi.fn(async () => makeThreadResponse({ id: "work" }));
   const send = vi.fn(async () => ({ ok: true, delivery: "sent", messageSequence: null }));
   const markRead = vi.fn(async () => ({ ok: true }));
+  const markUnread = vi.fn(async () => ({ ok: true }));
+  /** Threads that are archived or deleted. */
+  const gone = new Set<string>();
+  const list = vi.fn(async ({ threadIds }: { threadIds: string[] }) =>
+    threadIds.filter((id) => !gone.has(id)).map((id) => makeThreadResponse({ id })));
+  /** Runs while a tool checks whether it may send. */
+  const beforeSend = { run: async () => {} };
   /** The thread's latest turns, newest first, as bb records them. */
-  let turns: unknown[] = [];
+  let turns: { type: string; [key: string]: unknown }[] = [];
   const notified = vi.fn(async (_call: { input: { title: string; body: string; threadId?: string } }) => ({ ok: true }));
   const { bb, harness } = createFakePluginHost({
     pluginId: "ideal-buzz",
     settings: { secretKey: "1".repeat(64) },
     sdk: { system: { config: async () => ({ primaryHostId: "here" }) }, threads: {
-      spawn, send, markRead, interactions: { list: async () => pending },
+      spawn, send, markRead, markUnread, list,
+      interactions: { list: async () => (await beforeSend.run(), pending) },
       events: {
         list: async ({ types }: { types: string[] }) =>
-          types.includes("turn/completed") ? turns : [{ seq: 7, scope: { kind: "turn", turnId: "t1" } }],
+          types.includes("turn/completed") ? turns.filter(({ type }) => types.includes(type)).slice(0, 100) : [{ seq: 7, scope: { kind: "turn", turnId: "t1" } }],
       },
     }, plugins: { callRpc: notified } } as any,
   });
@@ -115,10 +148,14 @@ async function conversation(terms: Partial<Terms> = {}) {
   });
   const id = "c1";
   const app = async () => (await behavior.callRpc("state", null)) as BuzzState;
-  const state = async () => (await app()).conversations[0]!;
+  const state = async () => (await app()).conversations.find((conversation) => conversation.id === id)!;
   await vi.waitFor(async () => expect((await state())?.status).toBe("invited"));
   return {
-    harness, app, state, pending, spawn, send, markRead, setPerson,
+    harness, app, state, pending, spawn, send, markRead, markUnread, gone, list, beforeSend, setPerson,
+    call: (method: string, input: unknown) => behavior.callRpc(method, input),
+    emit: (event: "thread.archived" | "thread.deleted" | "thread.failed", threadId = "work") =>
+      behavior.emitThreadEvent(event, { thread: makeThreadResponse({ id: threadId }), ...(event === "thread.failed" && { error: "quota" }) } as any),
+    dispatched: (id: string) => behavior.emitThreadEvent("message.dispatched", { entry: { id } } as any),
     notifications: () => notified.mock.calls.map(([{ input }]) => input),
     accept: () => behavior.callRpc("accept", { id, projectId: "p", rules: "Only review" }),
     stop: () => behavior.callRpc("stop", { id }),
@@ -130,13 +167,16 @@ async function conversation(terms: Partial<Terms> = {}) {
     threadMessages: (threadId = "work") => behavior.callRpc("threadMessages", { threadId }),
     start: (to: string, files: string[] = [], threadId = "work") =>
       behavior.callAgentTool("buzz_start", { to, topic: "New", message: "Invite", files, waiting_for: "peer" }, { threadId, projectId: "p" }),
-    /** Who wrote the messages of the turn that ends next: this plugin or the user. */
-    asked: (...by: ("buzz" | "user")[]) => {
-      const end = { type: "turn/completed", data: {} };
-      const requests = by.map((who) => ({
-        type: "client/turn/requested", data: who === "buzz" ? { originPluginId: "ideal-buzz" } : {},
-      }));
-      turns = [end, ...requests, end, { type: "client/turn/requested", data: {} }];
+    /** Who wrote the messages of the turn that ends next: this plugin or the user. A subagent has a turn within it. */
+    asked: (...by: ("buzz" | "user" | "subagent")[]) => {
+      const turn = (turnId: string, inside: typeof turns, parentToolCallId?: string) => {
+        const scope = { kind: "turn", turnId };
+        return [{ type: "turn/completed", scope, data: {} }, ...inside, { type: "turn/started", scope, data: { parentToolCallId } }];
+      };
+      const inside = by.flatMap((who) => who === "subagent" ? turn("nested", [], "call") : [{
+        type: "client/turn/requested", scope: { kind: "thread" }, data: who === "buzz" ? { originPluginId: "ideal-buzz" } : {},
+      }]);
+      turns = [...turn("t2", inside), ...turn("t1", []), { type: "client/turn/requested", scope: { kind: "thread" }, data: {} }];
     },
     /** bb starts a turn in the working thread; the user has or has not read what was there before. */
     active: (read: boolean) => behavior.emitThreadEvent("thread.active", {
@@ -475,10 +515,17 @@ it("calls the user only when their agent waits for them", async () => {
   expect(await turn(true, "peer")).toBe("calls"); // the limit paused the conversation
   await c.resume();
   expect(await turn(false, "peer")).toBe("calls"); // an earlier result is still unread
+  await c.setPerson({ messageLimit: 0 });
   c.asked("user");
   expect(await turn(true, "peer")).toBe("calls"); // the answer to the user's own message
   c.asked("user", "buzz");
   expect(await turn(true, "peer")).toBe("calls"); // the user wrote in the middle of the turn
+  c.asked("subagent", "user");
+  expect(await turn(true, "peer")).toBe("calls"); // the end of a subagent's turn is not where this one began
+  c.asked("buzz", ...Array<"subagent">(60).fill("subagent"), "user");
+  expect(await turn(true, "peer")).toBe("calls"); // too much happened in the turn to see who asked first
+  c.asked("subagent", "buzz");
+  expect(await turn(true, "peer")).toBe("quiet");
 });
 
 it("keeps a copy of every file, also of one that could not be downloaded at first", async () => {
@@ -635,4 +682,210 @@ it("disconnects the conversations of a thread that is archived or deleted", asyn
     await c.harness.behavior.emitThreadEvent(event, { thread: makeThreadResponse({ id: "work" }) });
     expect(relay.posted).toHaveLength(1);
   }
+});
+
+it("does not let a message to one person hide that another conversation needs the user", async () => {
+  const c = await conversation({ messageLimit: 2 });
+  await c.accept();
+  c.asked("buzz");
+  await c.active(true);
+  await c.share("Question", [], "work", "user");
+  expect(await c.start("Rustam")).not.toMatchObject({ isError: true });
+  const rustam = relay.channel;
+  await c.idle("I need your decision");
+  await c.active(true);
+  await c.share("The last one before the pause");
+  const more = { conversation: rustam, message: "One more thing", files: [], waiting_for: "peer" };
+  expect(await c.harness.behavior.callAgentTool("buzz_send", more, { threadId: "work", projectId: "p" })).not.toMatchObject({ isError: true });
+  await c.idle("Paused");
+  expect(c.markRead).not.toHaveBeenCalled();
+});
+
+it("keeps a thread that opened by itself unread until the user has seen it", async () => {
+  const c = await conversation();
+  await c.setPerson({ autoAccept: true, projectId: "p" });
+  // bb reports the new thread as read, and does so before it takes the mark.
+  c.markUnread.mockImplementationOnce(async () => (await c.active(true), { ok: true }));
+  relay.deliverTo("c2", [{ ...incoming("peter", "start", "Look"), id: "second" }]);
+  await vi.waitFor(() => expect(c.markUnread).toHaveBeenCalledWith({ threadId: "work" }));
+  expect(c.notifications()).toMatchObject([{ title: expect.stringContaining("invites") }, { threadId: "work" }]);
+  c.asked("buzz");
+  await c.harness.behavior.callAgentTool("buzz_send", { conversation: "c2", message: "Found it", files: [], waiting_for: "peer" }, { threadId: "work", projectId: "p" });
+  await c.idle("Answered");
+  expect(c.markRead).not.toHaveBeenCalled();
+  c.markUnread.mockImplementationOnce(async () => {
+    await c.active(true);
+    throw new Error("busy");
+  });
+  relay.deliverTo("c3", [{ ...incoming("peter", "start", "And this"), id: "third" }]);
+  await vi.waitFor(() => expect(c.markUnread).toHaveBeenCalledTimes(2));
+  expect(c.notifications()).toHaveLength(3); // the user hears of it all the same
+  await c.harness.behavior.callAgentTool("buzz_send", { conversation: "c3", message: "Seen", files: [], waiting_for: "peer" }, { threadId: "work", projectId: "p" });
+  await c.idle("Answered");
+  expect(c.markRead).not.toHaveBeenCalled();
+});
+
+it("shows the agent at work on a queued message in its own turn, and not after a failed one", async () => {
+  const c = await conversation();
+  const working = async () => (await c.state()).working;
+  await c.accept();
+  await c.emit("thread.failed");
+  expect(await working()).toBeNull();
+  c.send.mockResolvedValueOnce({ ok: true, delivery: "queued", queuedMessage: { id: "q1" } } as any);
+  relay.deliver([incoming("peter", "say", "While you are busy")]);
+  await vi.waitFor(async () => expect(await working()).toBe("mine"));
+  await c.idle("The turn before");
+  expect(await working()).toBeNull();
+  await c.dispatched("q1");
+  expect(await working()).toBe("mine");
+  await c.idle("Done");
+  expect(await working()).toBeNull();
+  c.send.mockResolvedValueOnce({ ok: true, delivery: "queued", queuedMessage: { id: "q2" } } as any);
+  relay.deliver([incoming("peter", "say", "Still busy?")]);
+  await vi.waitFor(() => expect(c.send).toHaveBeenCalledTimes(2));
+  await c.stop();
+  await c.dispatched("q2");
+  expect(await working()).toBeNull(); // the user disconnected meanwhile
+});
+
+it("finds its invitation again when the relay's answer to it got lost", async () => {
+  const c = await conversation();
+  relay.silent = true;
+  expect(await c.start("Rustam")).toMatchObject({ isError: true });
+  expect(await c.conversations()).toHaveLength(1);
+  relay.silent = false;
+  relay.deliverTo(relay.channel, [incoming("me", "start", "Invite"), incoming("rustam", "say", "Here is the answer")]);
+  await vi.waitFor(() => expect(JSON.stringify(c.send.mock.calls)).toContain("Here is the answer"));
+  expect((await c.conversations()).find((x) => x.peer.name === "Rustam")).toMatchObject({ direction: "out", status: "open", threadId: "work" });
+  expect(await c.threadMessages()).toMatchObject([{ mine: true, type: "start", turnId: "t1", afterSeq: 7 }, { mine: false }]);
+  expect(await c.start("Rustam")).toMatchObject({ isError: true, content: [{ text: expect.stringContaining("Already linked") }] });
+  expect(relay.posted).toHaveLength(1);
+});
+
+it("treats its own message that only comes back later like one the relay confirmed", async () => {
+  const c = await conversation({ messageLimit: 1 });
+  await c.accept();
+  c.asked("buzz");
+  await c.active(true);
+  relay.silent = true;
+  expect(await c.share("The last one before the pause")).toMatchObject({ isError: true });
+  const copy = incoming("me", "say", "The last one before the pause");
+  relay.deliver([copy]);
+  await vi.waitFor(async () => expect((await c.state()).status).toBe("paused"));
+  relay.silent = false;
+  expect(await c.start("Rustam")).not.toMatchObject({ isError: true });
+  await c.idle("Paused with Peter");
+  expect(c.markRead).not.toHaveBeenCalled();
+  relay.silent = true;
+  await c.setPerson({ messageLimit: 5 });
+  relay.deliver([copy, incoming("me", "say", "Another")]);
+  await vi.waitFor(async () => expect((await c.state()).messageCount).toBe(3));
+  expect((await c.state()).status).toBe("paused"); // only the user ends a pause
+  await expect(c.stop()).rejects.toThrow("no answer");
+  relay.deliver([incoming("me", "stop", "Disconnected by the user.")]);
+  await vi.waitFor(async () => expect((await c.state()).status).toBe("closed"));
+});
+
+it("disconnects a thread that went away once its server is active again", async () => {
+  const c = await conversation();
+  const [first, second] = ["buzz.example.com", "other.example.com"];
+  await c.accept();
+  await c.call("join", { invite: second });
+  await c.start("Peter"); // the same person on another server is another conversation
+  c.gone.add("work");
+  await c.emit("thread.archived");
+  const statuses = async () => Object.fromEntries((await c.conversations()).map(({ host, status }) => [host, status]));
+  expect(await statuses()).toEqual({ [first]: "open", [second]: "closed" });
+  await c.call("activate", { host: first });
+  await vi.waitFor(async () => expect(await statuses()).toEqual({ [first]: "closed", [second]: "closed" }));
+  expect(relay.posted.map((m) => m.type)).toEqual(["start", "stop", "stop"]);
+  expect(c.send).not.toHaveBeenCalled();
+});
+
+it("does not join a server that hangs up, and leaves a newer choice alone", async () => {
+  const c = await conversation();
+  const [first, second] = ["buzz.example.com", "other.example.com"];
+  relay.hangsUp = second;
+  await expect(c.call("join", { invite: second })).rejects.toThrow("restricted");
+  await vi.waitFor(async () => expect(await c.app()).toMatchObject({ host: first, connection: "online", servers: [first] }));
+  relay.hangsUp = "";
+  relay.stuck = second;
+  const joining = expect(c.call("join", { invite: second })).rejects.toThrow("Another server was chosen");
+  await vi.waitFor(async () => expect(await c.app()).toMatchObject({ host: second, connection: "connecting" }));
+  await c.call("activate", { host: first });
+  await joining;
+  await vi.waitFor(async () => expect(await c.app()).toMatchObject({ host: first, connection: "online", error: null }));
+});
+
+it("answers each attempt to join with its own result", async () => {
+  const c = await conversation();
+  let published = () => {};
+  relay.publishing = new Promise((resolve) => (published = resolve));
+  relay.refused = "third.example.com";
+  const second = expect(c.call("join", { invite: "second.example.com" })).rejects.toThrow("Another server was chosen");
+  await vi.waitFor(async () => expect(await c.app()).toMatchObject({ host: "second.example.com", connection: "connecting" }));
+  const third = expect(c.call("join", { invite: "third.example.com" })).rejects.toThrow("not a member");
+  await second;
+  published();
+  await third;
+});
+
+it("goes on receiving when bb does not say which threads are still there", async () => {
+  const c = await conversation();
+  await c.accept();
+  c.list.mockRejectedValueOnce(new Error("busy"));
+  await c.reconnect();
+  await vi.waitFor(async () => expect(await c.app()).toMatchObject({ connection: "online", error: "busy" }));
+  relay.deliver([incoming("peter", "say", "Are you there?")]);
+  await vi.waitFor(() => expect(JSON.stringify(c.send.mock.calls)).toContain("Are you there?"));
+});
+
+it("sends nothing after a break until the past messages are in", async () => {
+  const c = await conversation();
+  await c.accept();
+  let release = () => {};
+  relay.history = new Promise((resolve) => (release = resolve));
+  relay.past = [incoming("me", "stop", "Disconnected by the user.")];
+  await c.reconnect();
+  await vi.waitFor(async () => expect((await c.app()).connection).toBe("online"));
+  const [update, invitation] = [c.share("One more thing"), c.start("Rustam")];
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(relay.posted).toEqual([]);
+  release();
+  expect(await update).toMatchObject({ isError: true, content: [{ text: expect.stringContaining("closed") }] });
+  expect(await invitation).not.toMatchObject({ isError: true });
+});
+
+it("sends nothing on another connection than the one it began with", async () => {
+  const c = await conversation();
+  c.beforeSend.run = async () => void (await c.call("join", { invite: "other.example.com" }));
+  const refusal = { isError: true, content: [{ text: expect.stringContaining("new connection") }] };
+  expect(await c.start("Rustam", [file])).toMatchObject(refusal);
+  await c.call("activate", { host: "buzz.example.com" });
+  await vi.waitFor(async () => expect((await c.app()).connection).toBe("online"));
+  await c.accept();
+  c.beforeSend.run = async () => {
+    await c.reconnect();
+    await vi.waitFor(async () => expect((await c.app()).connection).toBe("online"));
+  };
+  expect(await c.share("Update", [file])).toMatchObject(refusal);
+  expect([relay.uploaded, relay.posted]).toEqual([[], []]);
+});
+
+it("changes only the setting the user touched, and takes any limit an older version allowed", async () => {
+  const c = await conversation({ rules: "Mine", messageLimit: 5000 });
+  await c.setSettings({ rules: "Mine" });
+  await c.setPerson({ projectId: "p" });
+  await c.setSettings({ rules: "For everyone else" });
+  expect(await c.person()).toMatchObject({ projectId: "p", rules: "Mine", messageLimit: 5000 });
+});
+
+it("knows who the user is after a restart without a server", async () => {
+  const { bb, harness } = createFakePluginHost({
+    pluginId: "ideal-buzz", settings: { secretKey: "1".repeat(64) }, sdk: { system: { config: async () => ({ primaryHostId: "here" }) } } as any,
+  });
+  await bb.storage.kv.set("me", "me");
+  await plugin(bb);
+  expect(await harness.behavior.callRpc("state", null)).toMatchObject({ host: null, me: { pubkey: "me" } });
+  await harness.lifecycle.dispose();
 });

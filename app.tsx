@@ -68,31 +68,44 @@ const isToday = (at: number) => new Date(at).toDateString() === new Date().toDat
 const SAVE_DELAY = 600;
 /**
  * A field that saves itself: soon after typing stops, on leaving the field, and when it disappears.
- * An invalid value is not saved; leaving the field brings the saved one back.
+ * An invalid value is not saved; leaving the field brings the saved one back. What could not be saved stays in the field.
  */
 function useAutosave(saved: string, save: (value: string) => Promise<unknown>, valid: (value: string) => boolean = () => true) {
   const [draft, setDraft] = useState<string | null>(null);
   const unsaved = useRef<{ value: string; timer: ReturnType<typeof setTimeout> } | null>(null);
+  /** The latest edit, saved or not. */
+  const newest = useRef<object | null>(null);
+  /** What went out from this field and may still come back as `saved`. */
+  const own = useRef<string[]>([]);
   const latest = useRef(save);
   latest.current = save;
   const flush = useCallback(() => {
     if (!unsaved.current) return;
-    const { value, timer } = unsaved.current;
+    const edit = unsaved.current;
+    const { value, timer } = edit;
     clearTimeout(timer);
     unsaved.current = null;
+    own.current.push(value.trim());
     latest.current(value).catch((error: unknown) => {
-      setDraft(null);
+      // A value from elsewhere may have taken its place meanwhile.
+      if (newest.current === edit) setDraft((draft) => draft ?? value);
       showError(error);
     });
   }, []);
   useEffect(() => flush, [flush]);
+  // Only a value saved somewhere else replaces the draft: by the time our own comes back, more may have been typed.
+  useEffect(() => {
+    const index = own.current.indexOf(saved.trim());
+    if (index >= 0) own.current.splice(0, index + 1);
+    else if (!unsaved.current) setDraft(null);
+  }, [saved]);
   return {
     value: draft ?? saved,
     onChange: (event: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
       const { value } = event.target;
       setDraft(value);
       clearTimeout(unsaved.current?.timer);
-      unsaved.current = valid(value) ? { value, timer: setTimeout(flush, SAVE_DELAY) } : null;
+      newest.current = unsaved.current = valid(value) ? { value, timer: setTimeout(flush, SAVE_DELAY) } : null;
     },
     onBlur: () => {
       flush();
@@ -189,6 +202,7 @@ function statusOf(c: Conversation, state: BuzzState): Status {
   if (c.status === "paused") return { text: "Paused until you continue", color: "var(--attention)", needsMe: true };
   if (c.working === "mine") return { text: "My agent is working", color: "oklch(70% .15 250)" };
   if (c.working === "theirs") return { text: `Waiting for ${c.peer.name}`, color: "oklch(70% .15 300)" };
+  if (state.connection !== "online") return { text: "No connection", color: QUIET };
   return { text: "Connected", color: "var(--success)" };
 }
 
@@ -290,7 +304,7 @@ function Transcript({ conversation, state, target, className }: {
   const { data, error } = useRpcQuery({ contract: rpcContract, method: "messages", input: { id } });
   const list = useRef<HTMLDivElement>(null);
   const wanted = useRef<HTMLDivElement>(null);
-  const loaded = data !== undefined;
+  const loaded = data?.messages.some(({ id }) => id === target?.message) ?? false;
   useEffect(() => {
     const message = wanted.current;
     if (!list.current || !message) return;
@@ -347,7 +361,7 @@ function Files({ files, threadId, state }: { files: SharedFile[]; threadId: stri
     <div className="mt-2 flex flex-col items-start gap-1.5">
       {images.length > 0 && (
         <Markdown
-          content={images.map((file) => `!${label(file)}(<${file.path}>)`).join("\n")}
+          content={images.map((file) => `!${label(file)}(<${file.path!.replace(/[<>\\]/g, "\\$&")}>)`).join("\n")}
           experimental_document={{ threadId: null, rootPath: "/", target: target(images[0]!.path!) }}
         />
       )}
@@ -371,7 +385,7 @@ function Files({ files, threadId, state }: { files: SharedFile[]; threadId: stri
               {path
                 ? (
                   <Markdown
-                    content={`${label(file)}(${fileUrl(path)})`}
+                    content={`${label(file)}(<${fileUrl(path)}>)`}
                     className="min-w-0 wrap-anywhere"
                     // Without a thread around, as on the Buzz page, bb would show a link to a file as plain text.
                     experimental_document={threadId === null ? undefined : { threadId, rootPath: "/", target: { kind: "thread-storage", threadId, path: name } }}
@@ -449,7 +463,7 @@ function Bubble({ message, route, threadId, state, textRef }: {
               <Icon name={copied ? "Check" : "Copy"} className="size-3" />
             </button>
           </Tip>
-          {threadId && messagesInThread && <ShowInThread message={message} threadId={threadId} state={state} />}
+          {threadId && messagesInThread && !(message.mine && message.type === "stop") && <ShowInThread message={message} threadId={threadId} state={state} />}
         </span>
       </span>
       <div
@@ -531,16 +545,15 @@ function JoinForm({ name, onClose }: { name?: string; onClose?: () => void }) {
   const [invite, setInvite] = useState("");
   const [myName, setMyName] = useState(name);
   const [pending, setPending] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     setPending(true);
-    setError(null);
     try {
       await rpc.call("join", { invite, name: myName });
       onClose?.();
-    } catch (cause) {
-      setError(errorText(cause));
+    } catch (error) {
+      // Not in the form: with the first server the page changes while it connects, and the form is gone.
+      showError(error);
     } finally {
       setPending(false);
     }
@@ -557,7 +570,6 @@ function JoinForm({ name, onClose }: { name?: string; onClose?: () => void }) {
           <Input value={myName} onChange={(event) => setMyName(event.target.value)} maxLength={60} required />
         </label>
       )}
-      {error && <p role="alert" className="text-sm text-destructive-text">{error}</p>}
       <div className="flex gap-2">
         <Button type="submit" size="sm" disabled={pending}>{pending ? "Joining…" : "Join"}</Button>
         {onClose && <Button type="button" size="sm" variant="outline" disabled={pending} onClick={onClose}>Cancel</Button>}
@@ -638,7 +650,7 @@ function PersonSettings({ person, state }: { person: Member; state: BuzzState })
   const limit = useAutosave(
     String(person.messageLimit),
     (value) => save({ messageLimit: Number(value) }),
-    (value) => /^\d{1,3}$/.test(value),
+    (value) => /^\d{1,9}$/.test(value),
   );
   return (
     <div className="overflow-y-auto p-5">
@@ -789,8 +801,11 @@ function InvitationForm({ conversation, state }: { conversation: Conversation; s
   const rpc = useRpc<typeof rpcContract>();
   const navigate = useBbNavigate();
   const person = state.people.find(({ pubkey }) => pubkey === conversation.peer.pubkey);
-  const [projectId, setProjectId] = useState(person?.projectId ?? "");
-  const [rules, setRules] = useState(person?.rules ?? conversation.rules);
+  // What the user chose here, if anything. The person may still be loading.
+  const [chosenProject, setProjectId] = useState<string | null>(null);
+  const [ownRules, setRules] = useState<string | null>(null);
+  const projectId = chosenProject ?? person?.projectId ?? "";
+  const rules = ownRules ?? person?.rules ?? conversation.rules;
   const [pending, setPending] = useState(false);
   const accept = async (event: FormEvent) => {
     event.preventDefault();
@@ -892,7 +907,7 @@ function ConversationView({ conversation, state, target, here, others = [], onCh
               <Icon name="ArrowUpRight" /> Open thread
             </Button>
           )}
-          <Controls conversation={conversation} state={state} />
+          <Controls key={id} conversation={conversation} state={state} />
         </div>
       </header>
       {isLive(conversation) && <Rules key={`rules-${id}`} conversation={conversation} />}
@@ -1067,7 +1082,7 @@ function BuzzPage({ subPath }: PluginNavPanelProps) {
   const active = conversations.filter((c) => c.status === "open");
   const ended = conversations.filter((c) => c.status === "closed");
   const person = state.people.find((p) => personPath(p) === subPath);
-  const selected = subPath ? conversations.find((c) => c.id === subPath) : (waiting[0] ?? active[0]);
+  const selected = person ? undefined : (conversations.find((c) => c.id === subPath) ?? waiting[0] ?? active[0]);
   const items = (list: Conversation[]) =>
     list.map((c) => <ConversationItem key={c.id} conversation={c} state={state} selected={c === selected} onClick={show(c.id)} />);
   const showEnded = endedOpen || selected?.status === "closed";
@@ -1267,7 +1282,7 @@ function avatarImage(person: Person, state: BuzzState): string {
 
 /**
  * The people a thread is linked to right now, between the provider's icon and the title in the sidebar.
- * No picture means that its agent cannot reach anyone: the conversation ended or its server is not active.
+ * No picture means that its agent cannot reach anyone: the conversation ended or its server is not connected.
  * bb has no slot there, only a second line that makes the row taller, so a style sheet draws them.
  */
 function SidebarPeople({ state }: { state: BuzzState }) {
@@ -1275,7 +1290,7 @@ function SidebarPeople({ state }: { state: BuzzState }) {
   const threads = new Map<string, Set<string>>();
   for (const conversation of state.conversations) {
     const { peer, threadId, host } = conversation;
-    if (!threadId || !isLive(conversation) || host !== state.host) continue;
+    if (!threadId || !isLive(conversation) || host !== state.host || state.connection !== "online") continue;
     peers.set(peer.pubkey, peer);
     threads.set(threadId, (threads.get(threadId) ?? new Set()).add(peer.pubkey));
   }

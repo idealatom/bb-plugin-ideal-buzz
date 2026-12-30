@@ -114,14 +114,15 @@ export class Store {
     };
   }
 
-  /** Values left at their default are not stored, so that a change of the default reaches everyone. */
-  setTerms(pubkey: string, { projectId, autoAccept, rules, messageLimit }: Terms): void {
-    this.#db
-      .prepare("INSERT OR REPLACE INTO people (pubkey, project_id, rules, auto_accept, message_limit) VALUES (?, ?, ?, ?, ?)")
-      .run(
-        pubkey, projectId, rules === this.defaults.rules ? null : rules, autoAccept ? 1 : 0,
-        messageLimit === this.defaults.messageLimit ? null : messageLimit,
-      );
+  /** Values set to their default are not stored, so that a change of the default reaches everyone. */
+  setTerms(pubkey: string, { projectId, autoAccept, rules, messageLimit }: Partial<Terms>): void {
+    this.#db.prepare("INSERT OR IGNORE INTO people (pubkey, auto_accept) VALUES (?, 0)").run(pubkey);
+    const set = (column: string, value: string | number | null) =>
+      this.#db.prepare(`UPDATE people SET ${column} = ? WHERE pubkey = ?`).run(value, pubkey);
+    if (projectId !== undefined) set("project_id", projectId);
+    if (autoAccept !== undefined) set("auto_accept", autoAccept ? 1 : 0);
+    if (rules !== undefined) set("rules", rules === this.defaults.rules ? null : rules);
+    if (messageLimit !== undefined) set("message_limit", messageLimit === this.defaults.messageLimit ? null : messageLimit);
   }
 
   conversations(): ConversationRow[] {
@@ -136,10 +137,10 @@ export class Store {
       | undefined;
   }
 
-  linkedConversation(threadId: string, peer: string): ConversationRow | undefined {
+  linkedConversation(threadId: string, peer: string, host: string): ConversationRow | undefined {
     return this.#db.prepare(
-      "SELECT * FROM conversations WHERE work_thread_id = ? AND peer = ? AND status IN ('open', 'paused')",
-    ).get(threadId, peer) as ConversationRow | undefined;
+      "SELECT * FROM conversations WHERE work_thread_id = ? AND peer = ? AND host = ? AND status IN ('open', 'paused')",
+    ).get(threadId, peer, host) as ConversationRow | undefined;
   }
 
   addConversation(row: Omit<ConversationRow, "hidden">): void {

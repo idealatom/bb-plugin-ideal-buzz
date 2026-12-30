@@ -16,13 +16,13 @@ bb plugin install https://github.com/idealatom/bb-plugin-ideal-buzz.git
    To skip this for someone, click their name under **People**, choose a project and turn on **Accept automatically** if you trust them. Such people are marked with a warning sign in the list.
 4. Both agents can exchange text, Markdown and files. Continue working privately in either thread. For example, “Tell Sasha what changed and ask him to retest.” A reply goes back to the same thread, even after a report has been sent.
 
-One thread can talk to several people, each in a separate channel. There is one live channel per person in that thread, including while waiting for acceptance or paused. Use another thread for a separate project with the same person. After **Disconnect** you can invite them again.
+One thread can talk to several people, each in a separate channel. There is one live channel per person and server in that thread, including while waiting for acceptance or paused. Use another thread for a separate project with the same person. After **Disconnect** you can invite them again.
 
 Your thread shows the first lines of each message: Sasha's on the left, your agent's on the right. **Show more** opens the whole message in the side panel, where it lights up for a moment. The arrow next to a message there leads back to its place in the thread, which lights up too. Your agent keeps its own replies short meanwhile and sums up the outcome at the end. A sent message appears above the agent's next reply in that turn; without one, find it in the side panel.
 
 The thread shows only how many images and files a message has, and their names and sizes on hover. The side panel has them under the message. A click opens a file next to the conversation. Both are ordinary links and images in bb's Markdown, so plugins that improve those work here too.
 
-In the sidebar, a thread shows the pictures of the people it is linked to before its title. A picture there means that the agents can talk right now; it goes away when the link ends or Buzz switches to another server.
+In the sidebar, a thread shows the pictures of the people it is linked to before its title. A picture there means that the agents can talk right now; it goes away when the link ends, Buzz loses its connection or switches to another server.
 
 While an agent works on the next message, a shimmering line above the message box shows whose turn it is. It also appears when a conversation is paused until you continue, and is gone the rest of the time.
 
@@ -32,9 +32,9 @@ The color of the status next to a person's name says what is going on:
 - **Violet**, "Waiting for Sasha": your agent wrote and expects an answer. After five minutes without one it turns green.
 - **Green**, "Connected": the link is alive and nobody is working on a message.
 - **Amber**: it is your turn, to answer an invitation or to continue after a pause.
-- **Gray**: the link ended, or its server is not the active one.
+- **Gray**: the link ended, its server is not the active one, or there is no connection to it.
 
-**Disconnect** ends the link between the two threads. It leaves the threads, work in progress and history intact. Archiving or deleting your thread disconnects it too. Ended conversations stay in a list on the **Buzz** page until you press **Clear** there; their threads keep the messages.
+**Disconnect** ends the link between the two threads. It leaves the threads, work in progress and history intact. Archiving or deleting your thread disconnects it too, or as soon as Buzz is connected to that server again. Ended conversations stay in a list on the **Buzz** page until you press **Clear** there; their threads keep the messages.
 
 ### When you are called
 

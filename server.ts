@@ -22,6 +22,9 @@ const failure = (error: unknown) => ({
   isError: true,
 });
 
+/** The place in the thread that a message was sent from. */
+type Anchor = { turnId: string; seq: number } | undefined;
+
 const defaultTerms = ({ rules, messageLimit }: DefaultTerms): DefaultTerms => ({ rules, messageLimit });
 
 export default async function plugin(bb: BbPluginApi) {
@@ -67,15 +70,23 @@ export default async function plugin(bb: BbPluginApi) {
   let client: BuzzClient | null = null;
   let connection: "offline" | "connecting" | "online" = "offline";
   let connectionError: string | null = null;
-  let me = "";
+  // Remembered, so that the user's own messages are known as theirs without a connection too.
+  let me = (await bb.storage.kv.get<string>("me")) ?? "";
   let wake = () => {};
+  /** Counts the choices of a server. What a connection made for an earlier choice reports no longer matters. */
+  let choice = 0;
   let onSignIn: ((error: Error | null) => void) | null = null;
+  const switched = new Error("Another server was chosen meanwhile");
 
   const changed = () => bb.rpc.experimental_invalidate(["buzz"]);
   const nameOf = (pubkey: string, on = host) => store.profile(on, pubkey)?.name ?? `${pubkey.slice(0, 8)}…`;
   const online = () => {
     if (!client || connection !== "online") throw new Error("Buzz is not connected right now");
     return client;
+  };
+  /** Past messages count for what may be sent, so a new connection, maybe to another server, starts all over. */
+  const unchanged = (active: BuzzClient) => {
+    if (online() !== active) throw new Error("Buzz has a new connection by now. Nothing sent.");
   };
   /** The connection to the server a conversation runs on. */
   const connectionOf = (row: ConversationRow) => {
@@ -105,28 +116,22 @@ export default async function plugin(bb: BbPluginApi) {
     client?.close();
     wake();
   };
-  /** Remembers the servers and connects to the active one. */
-  async function setServers(next: string[], active: string | null): Promise<void> {
+  /** Remembers the servers and connects to the active one. `signedIn` hears once whether that worked. */
+  async function setServers(next: string[], active: string | null, signedIn: typeof onSignIn = null): Promise<void> {
     await bb.storage.kv.set("servers", next);
     if (active) await bb.storage.kv.set("host", active);
     else await bb.storage.kv.delete("host");
     servers = next;
     host = active;
+    choice++;
+    onSignIn?.(switched);
+    onSignIn = signedIn;
     members = [];
     connection = "offline";
     connectionError = null;
     reconnect();
     changed();
   }
-  /** Settles once the active server answers, or once it turns out that it does not. */
-  const signedIn = () =>
-    new Promise<void>((resolve, reject) => {
-      onSignIn = (error) => {
-        onSignIn = null;
-        if (error) reject(error);
-        else resolve();
-      };
-    });
   settings.onChange((next, previous) => {
     if (next.secretKey !== previous.secretKey) reconnect();
     store.defaults = defaultTerms(next);
@@ -197,7 +202,7 @@ export default async function plugin(bb: BbPluginApi) {
     if (!fresh.length) return;
     const ended = fresh.some((m) => m.type === "stop");
     if (row.status === "paused" && !ended) return;
-    await bb.sdk.threads.send({
+    const sent = await bb.sdk.threads.send({
       threadId: row.work_thread_id,
       mode: "queue-if-active",
       input: await incomingInput(row, fresh),
@@ -205,6 +210,7 @@ export default async function plugin(bb: BbPluginApi) {
     store.markHandled(fresh.map((m) => m.id));
     if (ended) store.update(id, { status: "closed" });
     setWorking(id, ended ? null : "mine");
+    if (sent.delivery === "queued" && !ended) queued.set(sent.queuedMessage.id, id);
   }
 
   const queues = new Map<string, Promise<unknown>>();
@@ -236,36 +242,56 @@ export default async function plugin(bb: BbPluginApi) {
     changed();
   }
   bb.onDispose(() => working.forEach(({ timer }) => clearTimeout(timer)));
+  // Conversations by the queued message that brings them to a busy agent. It gets a turn of its own after the current one.
+  const queued = new Map<string, string>();
+  bb.events.on("message.dispatched", ({ entry }) => {
+    const id = queued.get(entry.id);
+    if (id && queued.delete(entry.id) && existing(id).status !== "closed") setWorking(id, "mine");
+  });
+  const agentStopped = ({ thread }: { thread: { id: string } }) => {
+    for (const [id, { side }] of working)
+      if (side === "mine" && store.conversation(id)?.work_thread_id === thread.id) setWorking(id, null);
+  };
+  bb.events.on("thread.idle", agentStopped);
+  bb.events.on("thread.failed", agentStopped);
 
   // bb marks a thread unread after every turn. While the agents talk and the next move is the other
   // person's, that would call the user for nothing. Unread results from before the turn stay unread,
   // and so does the answer to anything the user wrote.
-  const waitsForPeer = new Set<string>();
+  const nextMove = new Map<string, "peer" | "user">();
   const readBefore = new Set<string>();
+  /** One message that needs the user outweighs all others of the turn. */
+  function setNextMove(threadId: string, who: "peer" | "user"): void {
+    if (nextMove.get(threadId) !== "user") nextMove.set(threadId, who);
+  }
   bb.events.on("thread.active", ({ thread }) => {
-    waitsForPeer.delete(thread.id);
+    nextMove.delete(thread.id);
     if ((thread.lastReadAt ?? 0) >= thread.latestAttentionAt) readBefore.add(thread.id);
     else readBefore.delete(thread.id);
   });
   bb.events.on("thread.idle", async ({ thread }) => {
-    for (const [id, { side }] of working)
-      if (side === "mine" && store.conversation(id)?.work_thread_id === thread.id) setWorking(id, null);
-    const wasRead = readBefore.delete(thread.id);
-    if (waitsForPeer.delete(thread.id) && wasRead && (await onlyBuzzAsked(thread.id)))
-      await bb.sdk.threads.markRead({ threadId: thread.id });
+    if (nextMove.get(thread.id) !== "peer" || !readBefore.has(thread.id) || !(await onlyBuzzAsked(thread.id))) return;
+    await bb.sdk.threads.markRead({ threadId: thread.id });
+    // A queued message may have started the next turn already, when this one still counted as unread.
+    readBefore.add(thread.id);
   });
   /** Whether every message of the turn that just ended came from this plugin. */
   async function onlyBuzzAsked(threadId: string): Promise<boolean> {
     const events = await bb.sdk.threads.events.list({
-      threadId, order: "desc", types: ["client/turn/requested", "turn/completed"],
+      threadId, order: "desc", types: ["client/turn/requested", "turn/started", "turn/completed"],
     });
-    const isEnd = (event: { type: string }) => event.type === "turn/completed";
+    const turnOf = ({ scope }: (typeof events)[number]) => (scope.kind === "turn" ? scope.turnId : null);
+    // Codex records the turns of its subagents in the same thread; those start from a tool call.
+    const own = new Set(events.flatMap((event) => (event.type === "turn/started" && !event.data.parentToolCallId ? [turnOf(event)] : [])));
+    const isEnd = (event: (typeof events)[number]) => event.type === "turn/completed" && own.has(turnOf(event));
     // The next turn may have been requested already.
-    const turn = events.slice(events.findIndex(isEnd) + 1);
+    const end = events.findIndex(isEnd);
+    // bb lists the latest 100 events only. Without this turn among them, nobody knows who asked.
+    if (end < 0) return false;
+    const turn = events.slice(end + 1);
     const before = turn.findIndex(isEnd);
-    return turn
-      .slice(0, before < 0 ? undefined : before)
-      .every((event) => event.type === "client/turn/requested" && event.data.originPluginId === bb.pluginId);
+    const requests = turn.slice(0, before < 0 ? undefined : before).filter((event) => event.type === "client/turn/requested");
+    return requests.length > 0 && requests.every((event) => event.data.originPluginId === bb.pluginId);
   }
 
   /** Accepts an invitation. The caller holds the conversation's queue. */
@@ -304,6 +330,8 @@ export default async function plugin(bb: BbPluginApi) {
       return notify(id, invited, `${topic}. It could not be accepted automatically: ${(error as Error).message}`);
     }
     await notify(id, `${nameOf(peer)} started a conversation`, topic, threadId);
+    // bb counts a new thread as read, though the user has not seen this one. Unread, it stays so until they have.
+    await bb.sdk.threads.markUnread({ threadId }).finally(() => readBefore.delete(threadId));
   }
 
   // ---- Receiving ----
@@ -326,20 +354,47 @@ export default async function plugin(bb: BbPluginApi) {
       close(id);
     });
   // Nobody reads such a thread any more, so the other side should not keep writing to it.
+  // Without a connection to the conversation's server, `catchUp` does it later.
   for (const event of ["thread.archived", "thread.deleted"] as const)
     bb.events.on(event, async ({ thread }) => {
-      for (const row of store.conversations()) if (row.work_thread_id === thread.id) await disconnect(row.id);
+      for (const { id, work_thread_id } of store.conversations())
+        if (work_thread_id === thread.id)
+          await disconnect(id).catch((error: Error) => bb.log.warn(`Not disconnected yet: ${error.message}`));
     });
+
+  /** After a break: delivers what is still waiting, and disconnects threads that went away meanwhile. */
+  async function catchUp(on: string): Promise<void> {
+    const live = store.conversations().flatMap(({ id, host, status, work_thread_id: threadId }) =>
+      host === on && threadId && (status === "open" || status === "paused") ? [{ id, threadId }] : []);
+    const threads = await bb.sdk.threads.list({
+      threadIds: [...new Set(live.map(({ threadId }) => threadId))], archived: false, includeHidden: true, limit: 200,
+    });
+    const present = new Set(threads.map((thread) => thread.id));
+    for (const { id, threadId } of live)
+      void (present.has(threadId) ? inOrder(id, () => deliver(id)) : disconnect(id)).catch(report);
+  }
+
+  // Invitations on their way, in case the relay's answer to one gets lost and only the invitation itself comes back.
+  const starting = new Map<string, { row: Omit<ConversationRow, "hidden">; anchor: Anchor }>();
+  /** Counts a message of this side's agent. True when it was the last one before a pause, which only the user ends. */
+  function countSent({ id, sent, peer, work_thread_id }: ConversationRow): boolean {
+    const { messageLimit } = store.terms(peer);
+    const paused = messageLimit > 0 && sent + 1 >= messageLimit;
+    store.update(id, { sent: sent + 1, ...(paused && { status: "paused" as const }) });
+    if (paused) setNextMove(work_thread_id!, "user");
+    return paused;
+  }
 
   async function receive(from: string, channel: string, messages: Incoming[]): Promise<void> {
     if (!/^[A-Za-z0-9_-]{1,128}$/.test(channel)) throw new Error("Invalid Buzz conversation ID");
     const isNew = !store.conversation(channel);
     if (isNew) {
       const start = messages.find((m) => m.type === "start");
+      const own = starting.get(channel);
       // Without a start by someone else, this identity began the conversation in another bb.
-      if (!start || start.author === me) return;
+      if (!start || (start.author === me && !own)) return;
       const topic = (start.topic ?? "Conversation").slice(0, 200);
-      store.addConversation({
+      store.addConversation(own?.row ?? {
         id: channel,
         host: from,
         peer: start.author,
@@ -362,12 +417,12 @@ export default async function plugin(bb: BbPluginApi) {
         message.author !== row.peer || !row.work_thread_id || row.plain_since === null ||
         message.createdAt < row.plain_since || (row.status !== "open" && row.status !== "paused")
       )) continue;
-      if (!store.addMessage(channel, message, message.author === me)) continue;
+      const anchor = message.type === "start" ? starting.get(channel)?.anchor : undefined;
+      if (!store.addMessage(channel, message, message.author === me, anchor)) continue;
+      // Our own message is new here only when the relay's answer to it got lost.
+      if (message.type === "say" && message.author === me && row.status !== "invited") countSent(row);
       if (message.type !== "stop") continue;
-      if (row.status === "invited") {
-        store.update(channel, { status: "closed" });
-        store.markHandled(store.messages(channel).map((m) => m.id));
-      }
+      if (row.status === "invited" || message.author === me) close(channel);
       break;
     }
     if (isNew) await announce(channel);
@@ -375,16 +430,24 @@ export default async function plugin(bb: BbPluginApi) {
   }
 
   let watched = new Set<string>();
-  function watch(from: string, active: BuzzClient, channels: string[]): void {
+  /** Settles once the past messages are in. */
+  let replayed: Promise<unknown> = Promise.resolve();
+  /** The connection to send on. Not before the past messages are in: the agent's last one may be among them, or a disconnect. */
+  async function ready(): Promise<BuzzClient> {
+    const active = online();
+    await replayed;
+    return active;
+  }
+  async function watch(from: string, active: BuzzClient, channels: string[]): Promise<void> {
     const added = channels.filter((channel) => !watched.has(channel));
     if (added.length === 0) return;
     for (const channel of added) watched.add(channel);
-    active.watchMessages([...watched], (channel, messages) => {
+    await active.watchMessages([...watched], (channel, messages) => {
       void inOrder(channel, () => receive(from, channel, messages)).catch(report);
     });
   }
 
-  async function session(to: string, signal: AbortSignal): Promise<string> {
+  async function session(to: string, current: () => boolean, signal: AbortSignal): Promise<string> {
     const { secretKey } = await settings.get();
     const active = new BuzzClient(to, secretKey!);
     me = active.pubkey;
@@ -392,33 +455,36 @@ export default async function plugin(bb: BbPluginApi) {
     connection = "connecting";
     changed();
     try {
+      await bb.storage.kv.set("me", me);
       const { closed } = await active.connect(signal);
       const profilesLoaded = active.watchProfiles((pubkey, profile) => {
         store.setProfile(to, pubkey, profile);
         changed();
       });
-      await Promise.race([profilesLoaded, closed]);
-      if (to !== host) return await closed;
+      // A server may accept the key and then refuse to serve it.
+      await Promise.race([profilesLoaded, closed.then((reason) => Promise.reject(new Error(reason)))]);
       const known = store.profile(to, me);
       if (!mine) {
         if (known) await saveProfile(known);
       } else if (known?.name !== mine.name || known.picture !== mine.picture) await active.publishProfile(mine);
+      if (!current()) throw switched;
       connection = "online";
       connectionError = null;
       onSignIn?.(null);
+      onSignIn = null;
       active.watchMembers((next) => {
         members = next;
         changed();
       });
       watched = new Set();
-      // The relay knows which conversations exist there; ones from another relay would be refused.
-      active.watchInvitations((channels) =>
-        watch(to, active, channels.filter((channel) => store.conversation(channel)?.status !== "closed")),
-      );
-      for (const row of store.conversations()) {
-        if (row.host === to && (row.status === "open" || row.status === "paused"))
-          void inOrder(row.id, () => deliver(row.id)).catch(report);
-      }
+      const history = Promise.race([closed, catchUp(to).catch(report).then(() =>
+        // The relay knows which conversations exist there; ones from another relay would be refused.
+        active.watchInvitations((channels) =>
+          watch(to, active, channels.filter((channel) => store.conversation(channel)?.status !== "closed")),
+        ),
+      )]);
+      replayed = history.catch(() => {});
+      await history;
       for (const message of store.withoutFiles(to))
         void inOrder(message.conversation_id, () => fetchFiles(existing(message.conversation_id), message)).catch(report);
       changed();
@@ -433,6 +499,8 @@ export default async function plugin(bb: BbPluginApi) {
       let failures = 0;
       while (!signal.aborted) {
         const to = host;
+        const started = choice;
+        const current = () => started === choice;
         const pause = new Promise<void>((resolve) => {
           wake = resolve;
           signal.addEventListener("abort", () => resolve(), { once: true });
@@ -442,14 +510,14 @@ export default async function plugin(bb: BbPluginApi) {
           continue;
         }
         try {
-          const reason = await session(to, signal);
-          if (to === host) connectionError = reason;
+          const reason = await session(to, current, signal);
+          if (current()) connectionError = reason;
           failures = 0;
         } catch (error) {
-          // Another server may have become active meanwhile.
-          if (to === host) {
+          if (current()) {
             connectionError = (error as Error).message;
             onSignIn?.(error as Error);
+            onSignIn = null;
           }
         }
         connection = "offline";
@@ -483,7 +551,7 @@ export default async function plugin(bb: BbPluginApi) {
   const keepAll = (id: string, uploads: Awaited<ReturnType<typeof uploadAll>>) =>
     Promise.all(uploads.map(({ file, data }) => keep(id, file, data)));
 
-  async function prepareSend(threadId: string) {
+  async function prepareSend(threadId: string): Promise<Anchor> {
     const interactions = await bb.sdk.threads.interactions.list({ threadId });
     if (interactions.some((q) => q.status === "pending")) throw new Error("Wait for your user's answer.");
     // Anchor the receipt locally. Never copy the outgoing text back into the model's input.
@@ -506,6 +574,9 @@ export default async function plugin(bb: BbPluginApi) {
     }).strict(),
     presentation: { label: { pending: "Starting a Buzz conversation", completed: "Started a Buzz conversation" } },
     async execute({ to, topic, message, files: paths, waiting_for }, { threadId }) {
+      const active = await ready().catch(failure);
+      if ("isError" in active) return active;
+      const on = host;
       const people = members.filter((m) => m.pubkey !== me);
       const matches = people.filter((m) => nameOf(m.pubkey).toLowerCase() === to.trim().toLowerCase());
       if (matches.length !== 1) {
@@ -515,35 +586,37 @@ export default async function plugin(bb: BbPluginApi) {
       const peer = matches[0]!.pubkey;
       return inOrder(`start:${threadId}:${peer}`, async () => {
         const anchor = await prepareSend(threadId);
-        const linked = store.linkedConversation(threadId, peer);
+        unchanged(active);
+        const linked = store.linkedConversation(threadId, peer, on!);
         if (linked) {
           const action = linked.status === "paused" ? "Wait for your user to resume it." : "Use buzz_send to continue.";
           throw new Error(`Already linked to ${nameOf(peer)} in conversation ${linked.id}. Nothing sent. ${action}`);
         }
-        const active = online();
-        const on = host!;
         const uploads = await uploadAll(active, paths);
         const id = await active.createChannel(topic, peer);
         const attached = await keepAll(id, uploads);
         // Watched first, so that the invitation coming back confirms it. A quick reply waits until it is stored.
         await inOrder(id, async () => {
-          watch(on, active, [id]);
-          const opening = await active.post(id, { type: "start", topic, text: message, files: attached });
-          store.addConversation({
+          unchanged(active);
+          void watch(on!, active, [id]);
+          const row = {
             id, host: on, peer, topic,
-            direction: "out",
-            status: "open",
+            direction: "out" as const,
+            status: "open" as const,
             rules: store.terms(peer).rules,
             work_thread_id: threadId,
-            plain_since: opening.createdAt,
+            plain_since: Math.floor(Date.now() / 1000) * 1000,
             sent: 0,
             created_at: Date.now(),
-          });
+          };
+          starting.set(id, { row, anchor });
+          const opening = await active.post(id, { type: "start", topic, text: message, files: attached });
+          store.addConversation(row);
           store.addMessage(id, { ...opening, files: attached }, true, anchor);
+          starting.delete(id);
         });
         setWorking(id, waiting_for === "peer" ? "theirs" : null);
-        if (waiting_for === "peer") waitsForPeer.add(threadId);
-        else waitsForPeer.delete(threadId);
+        setNextMove(threadId, waiting_for);
         return text(`Invited ${nameOf(peer)}. Conversation ${id}. Replies arrive here. Only buzz_send shares further messages and files. ${REPORTING}`);
       }).catch(failure);
     },
@@ -560,26 +633,23 @@ export default async function plugin(bb: BbPluginApi) {
     }).strict(),
     presentation: { label: { pending: "Sending a Buzz update", completed: "Sent a Buzz update" } },
     async execute({ conversation: id, message, files: paths, waiting_for }, { threadId }) {
-      return inOrder(id, async () => {
+      return ready().then((active) => inOrder(id, async () => {
         const row = existing(id);
         if (row.work_thread_id !== threadId) throw new Error("This conversation belongs to another thread.");
         if (row.status !== "open") throw new Error(`This conversation is ${row.status}.`);
         const anchor = await prepareSend(threadId);
-        const active = connectionOf(row);
+        connectionOf(row);
+        unchanged(active);
         const attached = await keepAll(id, await uploadAll(active, paths));
         const sent = await active.post(id, { type: "say", text: message, files: attached });
         store.addMessage(id, { ...sent, files: attached }, true, anchor);
-        const count = row.sent + 1;
-        const { messageLimit } = store.terms(row.peer);
-        const paused = messageLimit > 0 && count >= messageLimit;
-        store.update(id, { sent: count, status: paused ? "paused" : "open" });
+        const paused = countSent(row);
         setWorking(id, waiting_for === "peer" && !paused ? "theirs" : null);
-        if (waiting_for === "peer" && !paused) waitsForPeer.add(threadId);
-        else waitsForPeer.delete(threadId);
+        setNextMove(threadId, waiting_for);
         return text(paused
           ? "Sent. This was the last message before a pause. To send more, your user has to click Continue in this thread."
           : "Sent.");
-      }).catch(failure);
+      })).catch(failure);
     },
   });
 
@@ -649,11 +719,14 @@ export default async function plugin(bb: BbPluginApi) {
       const { secretKey } = await settings.get();
       if (code) await new BuzzClient(joined, secretKey!).claimInvite(code);
       const [others, before] = [servers, host];
-      const connected = signedIn();
       try {
-        await Promise.all([connected, setServers([...new Set([...others, joined])], joined)]);
+        await new Promise<void>((resolve, reject) => {
+          const signedIn: typeof onSignIn = (error) => (error ? reject(error) : resolve());
+          setServers([...new Set([...others, joined])], joined, signedIn).catch(reject);
+        });
       } catch (error) {
-        await setServers(others, before);
+        // The server from before is active again, unless the user has just chosen one.
+        if (error !== switched) await setServers(others, before);
         throw error;
       }
       if (name) await changeProfile({ name });
@@ -685,7 +758,7 @@ export default async function plugin(bb: BbPluginApi) {
     async setPerson({ pubkey, change }) {
       const terms = { ...store.terms(pubkey), ...change };
       if (change.autoAccept && !terms.projectId) throw new Error("Choose a project first.");
-      store.setTerms(pubkey, { ...terms, autoAccept: terms.autoAccept && terms.projectId !== null });
+      store.setTerms(pubkey, { ...change, ...(terms.projectId === null && { autoAccept: false }) });
       changed();
       return { ok: true as const };
     },

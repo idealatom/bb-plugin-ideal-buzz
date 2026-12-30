@@ -5,17 +5,15 @@ const person = z.object({ pubkey: z.string(), name: z.string() });
 
 export type Person = z.infer<typeof person>;
 
-const rules = z.string().max(8000);
-
 /** How this side deals with one person. */
 export const terms = z.object({
   /** Where their accepted invitations open. */
   projectId: z.string().nullable(),
   autoAccept: z.boolean(),
   /** What the agent is told in new conversations with them. */
-  rules,
+  rules: z.string(),
   /** Messages the agent may send before it waits for its user; 0 for no limit. */
-  messageLimit: z.number().int().min(0).max(1000),
+  messageLimit: z.number().int().min(0),
 });
 export type Terms = z.infer<typeof terms>;
 /** The terms that a person has from the plugin's settings until the user changes them for that person. */
@@ -127,14 +125,14 @@ export const rpcContract = {
   },
   invite: { input: z.null(), output: z.object({ url: z.string() }) },
   accept: {
-    input: z.object({ id: z.string(), projectId: z.string(), rules }).strict(),
+    input: z.object({ id: z.string(), projectId: z.string(), rules: z.string() }).strict(),
     output: z.object({ threadId: z.string() }),
   },
   setPerson: {
     input: z.object({ pubkey: z.string(), change: terms.partial().strict() }).strict(),
     output: ok,
   },
-  setRules: { input: z.object({ id: z.string(), rules }).strict(), output: ok },
+  setRules: { input: z.object({ id: z.string(), rules: z.string() }).strict(), output: ok },
   stop: { input: id, output: ok },
   resume: { input: id, output: ok },
   /** Takes ended conversations off the list. */
