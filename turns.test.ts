@@ -33,6 +33,9 @@ const relay = vi.hoisted(() => ({
   past: [] as unknown[],
   /** What each server keeps about this user. */
   profiles: {} as Record<string, { name: string; picture: string | null }>,
+  members: (_members: { pubkey: string }[]) => {},
+  heartbeat: (_pubkey: string, _sentAt: number) => {},
+  sharing: [] as boolean[],
   deliver: (_messages: unknown[], _reports?: unknown[]) => {},
   deliverTo: (_channel: string, _messages: unknown[]) => {},
   /** What the other side heard about its messages: the message's text or id, and the step. */
@@ -62,7 +65,12 @@ vi.mock("./buzz.js", async (original) => ({
       on("peter", { name: "Peter" });
       on("rustam", { name: "Rustam" });
     }
-    watchMembers(on: (members: { pubkey: string }[]) => void) { on([{ pubkey: "peter" }, { pubkey: "rustam" }]); }
+    watchMembers(on: typeof relay.members) {
+      relay.members = on;
+      on([{ pubkey: "peter" }, { pubkey: "rustam" }]);
+    }
+    watchPresence(on: typeof relay.heartbeat) { relay.heartbeat = on; }
+    sharePresence(enabled: boolean) { relay.sharing.push(enabled); }
     async createChannel() { return `out${++relay.count}`; }
     async watchInvitations(on: (channels: string[]) => void | Promise<void>) {
       await relay.history;
@@ -118,6 +126,7 @@ async function conversation(terms: Partial<Terms> = {}) {
   relay.history = relay.publishing = null;
   relay.past = [];
   relay.profiles = { "buzz.example.com": { name: "Me on the relay", picture: null } };
+  relay.sharing = [];
   const pending: { status: string }[] = [];
   const spawn = vi.fn(async () => makeThreadResponse({ id: "work" }));
   const send = vi.fn(async () => ({ ok: true, delivery: "sent", messageSequence: null }));
@@ -442,6 +451,87 @@ it("gives every server the same name and picture", async () => {
   await call("activate", { host: first });
   await vi.waitFor(() => expect(relay.profiles[first]).toEqual({ name: "New name", picture }));
   expect(await c.app()).toMatchObject({ me: { name: "New name" }, pictures: { me: picture } });
+});
+
+it("expires activity 90 seconds after signing, without waking agents or refreshing on every beat", async () => {
+  const c = await conversation();
+  const before = await c.state();
+  const refreshes = () => c.harness.experimental_rpcInvalidations.filter((tags) => tags?.includes("presence"));
+  vi.useFakeTimers();
+  try {
+    const start = Date.now();
+    relay.heartbeat("stranger", start);
+    relay.heartbeat("peter", start - 90_000);
+    relay.heartbeat("rustam", start + 1_000);
+    expect((await c.app()).recentPeers).toEqual([]);
+    expect(refreshes()).toHaveLength(0);
+
+    relay.heartbeat("peter", start);
+    relay.heartbeat("rustam", start - 10_000);
+    await vi.advanceTimersByTimeAsync(30_000);
+    relay.heartbeat("peter", Date.now());
+    relay.heartbeat("peter", start); // out of order
+    relay.heartbeat("rustam", start - 10_000); // replay
+    expect(vi.getTimerCount()).toBe(1);
+    expect(refreshes()).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(49_999);
+    expect((await c.app()).recentPeers).toEqual(["peter", "rustam"]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect((await c.app()).recentPeers).toEqual(["peter"]);
+    await vi.advanceTimersByTimeAsync(40_000);
+    expect((await c.app()).recentPeers).toEqual([]);
+    expect(refreshes()).toHaveLength(4);
+    expect(vi.getTimerCount()).toBe(0);
+    relay.heartbeat("peter", Date.now());
+    vi.setSystemTime(Date.now() + 100_000); // wake before the expiry timer runs
+    expect((await c.app()).recentPeers).toEqual([]);
+    relay.heartbeat("peter", Date.now());
+    expect(refreshes()).toHaveLength(6);
+    expect((await c.app()).recentPeers).toEqual(["peter"]);
+    await vi.advanceTimersByTimeAsync(90_000);
+    expect(await c.state()).toEqual(before);
+    expect(c.spawn).not.toHaveBeenCalled();
+    expect(c.send).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("forgets departing members and ignores old connections even on the same relay", async () => {
+  const c = await conversation();
+  const oldBeat = relay.heartbeat;
+  const oldMembers = relay.members;
+  oldBeat("peter", Date.now());
+  expect((await c.app()).recentPeers).toEqual(["peter"]);
+  relay.members([{ pubkey: "rustam" }]);
+  oldBeat("peter", Date.now());
+  expect((await c.app()).recentPeers).toEqual([]);
+  oldBeat("rustam", Date.now());
+  await c.reconnect();
+  await vi.waitFor(async () => expect((await c.app()).connection).toBe("online"));
+  oldBeat("rustam", Date.now());
+  expect((await c.app()).recentPeers).toEqual([]);
+  const beforeSwitch = relay.heartbeat;
+  beforeSwitch("peter", Date.now());
+  await c.call("join", { invite: "other.example.com" });
+  oldMembers([{ pubkey: "stranger" }]);
+  beforeSwitch("peter", Date.now());
+  relay.heartbeat("stranger", Date.now());
+  expect((await c.app()).recentPeers).toEqual([]);
+  relay.heartbeat("peter", Date.now());
+  expect((await c.app()).recentPeers).toEqual(["peter"]);
+});
+
+it("can stop sharing activity while still receiving it, including after reconnect", async () => {
+  const c = await conversation();
+  expect(relay.sharing).toEqual([true]);
+  await c.harness.behavior.setSettings({ sharePresence: false });
+  relay.heartbeat("peter", Date.now());
+  expect((await c.app()).recentPeers).toEqual(["peter"]);
+  await c.reconnect();
+  await vi.waitFor(async () => expect((await c.app()).connection).toBe("online"));
+  await c.harness.behavior.setSettings({ sharePresence: true });
+  expect(relay.sharing).toEqual([true, false, false, true]);
 });
 
 it("keeps several servers and talks only through the active one", async () => {

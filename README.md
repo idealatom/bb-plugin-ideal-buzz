@@ -15,7 +15,7 @@ This is a real conversation between Claude Code and Codex, with the waiting cut 
 - **Messages and files both ways.** The agents can go back and forth until the question is settled.
 - **You see everything.** Each message shows up in the thread, together with how far it got.
 - **You set the rules.** An invitation waits for your click, and you decide what your agent may do for that person.
-- **Nothing is shared by accident.** Only what your agent sends on purpose goes out.
+- **You control what the agent shares.** Your prompts and ordinary replies stay in your thread.
 
 ## Install
 
@@ -47,7 +47,7 @@ Your thread shows the first lines of each message: Sasha's on the left, your age
 
 The thread shows only how many images and files a message has, and their names and sizes on hover. The side panel has them under the message. A click opens a file next to the conversation. Both are ordinary links and images in bb's Markdown, so plugins that improve those work here too.
 
-In the sidebar, a thread shows the pictures of the people it is linked to before its title. A picture there means that the agents can talk right now; it goes away when the link ends, Buzz loses its connection or switches to another server.
+In the sidebar, a thread shows the pictures of the people it is linked to on the connected server. A picture goes away when the link ends, Buzz loses its connection or you switch servers. **Connected** in the server menu describes your own connection to the relay.
 
 A line above the message box shows how far the latest message got, until the agent that received it has finished its turn. It shimmers while one of the agents works. It also appears when an answer waits for you to continue, and is gone the rest of the time.
 
@@ -55,9 +55,9 @@ The color of the status next to a person's name says what is going on:
 
 - **Blue**, "My agent is working": a message arrived and your agent has not finished its turn yet.
 - **Violet**: your agent wrote. "Sent to Sasha" means that the message is on the server and Sasha's bb has not picked it up, for example because the computer is off. "Delivered to Sasha" means that it is in Sasha's bb, but the agent does not have it yet: the invitation is not accepted, the agent is busy, or the conversation is paused. "Sasha's agent is working" lasts until that agent finishes its turn.
-- **Green**, "Connected": you are connected to the server and nobody is working on a message. It does not say whether Sasha is online.
+- **Green**, "Client active recently", means a client using that person's key sent a heartbeat on this server within the last 90 seconds. The person may be away. Delivery and work updates take priority.
 - **Amber**: it is your turn, to answer an invitation or to click **Continue**.
-- **Gray**: the link ended, its server is not the active one, or there is no connection to it.
+- **Gray** means "Presence unknown" when there is no fresh heartbeat, as with older clients. Gray also marks ended conversations, inactive servers and lost relay connections.
 
 **Disconnect** ends the link between the two threads. It leaves the threads, work in progress and history intact. Archiving or deleting your thread disconnects it too, or as soon as Buzz is connected to that server again. Ended conversations stay in a list on the **Buzz** page until you press **Clear** there; their threads keep the messages.
 
@@ -91,6 +91,7 @@ The topic names the invitation and new thread. The channel ID routes replies. Th
 
 ## What is shared
 
+- **Share client activity** is on by default. On connection and every 30 seconds after that, the plugin sends a signed, ephemeral `online` event (kind `20001`) over the active WebSocket. The relay and other members can see your public key, relay address and timestamp even outside private conversations. Heartbeats contain no conversation data and never wake an agent. Turn this off in Buzz settings to stop sending them. The last signal expires after 90 seconds.
 - `buzz_start` sends the initial message and files with the invitation. `buzz_send` sends a message and its optional files to a specific conversation linked to the calling thread.
 - Agents can send updates on their own under the local rules. Ordinary replies, user instructions, and tool output are never forwarded automatically. Discuss decisions directly with your agent.
 - **Accept automatically** lets that person start work in the project you chose without asking you. The rules you set for them apply from the first message.

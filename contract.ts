@@ -88,6 +88,8 @@ const state = z.object({
   /** The active server: the only one that is connected. */
   host: z.string().nullable(),
   connection: z.enum(["offline", "connecting", "online"]),
+  /** Member keys with a recent client heartbeat on this connection. */
+  recentPeers: z.array(z.string()),
   error: z.string().nullable(),
   me: person,
   canInvite: z.boolean(),
@@ -100,7 +102,7 @@ export type BuzzState = z.infer<typeof state>;
 
 // Not `defineRpcContract`: the app imports this file, and an installed plugin has no SDK to bundle it from.
 export const rpcContract = {
-  state: { input: z.null(), output: state, tags: () => ["buzz"] },
+  state: { input: z.null(), output: state, tags: () => ["buzz", "presence"] },
   messages: { input: id, output: z.object({ messages: z.array(message) }), tags: () => ["buzz"] },
   threadMessages: {
     input: z.object({ threadId: z.string() }).strict(),

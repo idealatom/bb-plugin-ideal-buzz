@@ -1,11 +1,12 @@
 // What the client makes of a relay that confirms, refuses or stays silent. The socket is a fake.
 import { EventEmitter } from "node:events";
-import { finalizeEvent } from "nostr-tools/pure";
+import { finalizeEvent, verifyEvent } from "nostr-tools/pure";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { BuzzClient } from "./buzz.js";
 
 const relay = vi.hoisted(() => ({
   events: [] as any[],
+  requests: [] as unknown[][],
   out: (_data: unknown) => {},
   /** Requests that the relay leaves unanswered for now. */
   slow: [] as string[],
@@ -14,6 +15,8 @@ const relay = vi.hoisted(() => ({
 
 vi.mock("ws", () => ({
   default: class extends EventEmitter {
+    static OPEN = 1;
+    readyState = 1;
     #subs: string[] = [];
     constructor() {
       super();
@@ -21,11 +24,12 @@ vi.mock("ws", () => ({
       queueMicrotask(() => this.#out(["AUTH", "challenge"]));
     }
     #out(data: unknown) { this.emit("message", JSON.stringify(data)); }
-    terminate() { this.emit("close"); }
+    terminate() { this.readyState = 3; this.emit("close"); }
     send(json: string) {
-      const [verb, a] = JSON.parse(json);
+      const [verb, a, ...filters] = JSON.parse(json);
       if (verb === "AUTH") this.#out(["OK", a.id, true, ""]);
       if (verb === "REQ") {
+        relay.requests.push([a, ...filters]);
         this.#subs.push(a);
         if (!relay.slow.includes(a)) this.#out(["EOSE", a]);
       }
@@ -41,6 +45,7 @@ vi.mock("ws", () => ({
 beforeEach(() => {
   vi.useFakeTimers({ now: 1_800_000_000_000 });
   relay.events = [];
+  relay.requests = [];
   relay.slow = [];
   relay.answer = () => ({ ok: [true, ""], copy: true });
 });
@@ -53,6 +58,76 @@ async function connected() {
   return { client, closed };
 }
 const say = (client: BuzzClient) => client.post("c1", { type: "say", text: "Same" });
+
+const scope = ["relay", "wss://buzz.example.com"];
+
+it("shares one signed heartbeat immediately and every 30 seconds until disabled or closed", async () => {
+  const { client } = await connected();
+  const heard = vi.fn();
+  client.watchPresence(heard);
+  client.watchPresence(heard);
+  expect(relay.requests.filter(([id]) => id === "presence")).toEqual([["presence", { kinds: [20001], limit: 0 }]]);
+  expect(relay.events).toHaveLength(0);
+  client.sharePresence(true);
+  client.sharePresence(true);
+  expect(relay.events).toMatchObject([{ kind: 20001, content: "online", tags: [scope], pubkey: client.pubkey }]);
+  await vi.advanceTimersByTimeAsync(29_999);
+  expect(relay.events).toHaveLength(1);
+  await vi.advanceTimersByTimeAsync(30_001);
+  expect(relay.events.map((event) => event.created_at)).toEqual([1_800_000_000, 1_800_000_030, 1_800_000_060]);
+  expect(relay.events.every(verifyEvent)).toBe(true);
+  expect(heard).not.toHaveBeenCalled(); // the relay echoes our own events
+  client.sharePresence(false);
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(relay.events).toHaveLength(3);
+  client.sharePresence(true);
+  expect(relay.events).toHaveLength(4);
+  client.close();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it("accepts only a peer's verified online event for this relay on the presence subscription", async () => {
+  const { client } = await connected();
+  const heard = vi.fn();
+  const messages = vi.fn();
+  client.watchPresence(heard);
+  client.watchMessages(["c1"], messages);
+  const sign = (tags = [scope], content = "online", kind = 20001) =>
+    finalizeEvent({ kind, tags, content, created_at: Date.now() / 1000 }, new Uint8Array(32).fill(2));
+  const peer = sign();
+  const other = ["relay", "wss://other.example.com"];
+  relay.out(["EVENT", "presence", null]);
+  relay.out(["EVENT", "unknown", null]);
+  relay.out(["EVENT", "messages:2", peer]);
+  relay.out(["EVENT", "messages:2", sign([["h", "c1"]])]);
+  expect(messages).not.toHaveBeenCalled();
+  for (const invalid of [
+    sign([]), sign([other]), sign([scope, other]), sign([scope], "away"), sign([scope], "online", 9),
+    { ...peer, sig: "0".repeat(128) },
+  ]) relay.out(["EVENT", "presence", invalid]);
+  expect(heard).not.toHaveBeenCalled();
+  relay.out(["EVENT", "presence", peer]);
+  expect(heard).toHaveBeenCalledExactlyOnceWith(peer.pubkey, Date.now());
+});
+
+it.each(["silent", "refused", "closed", "unsendable"])("keeps messaging when presence is %s", async (mode) => {
+  const { client, closed } = await connected();
+  const lost = vi.fn();
+  void closed.then(lost);
+  relay.slow = ["presence"];
+  relay.answer = () => {
+    if (mode === "unsendable") throw new Error("send failed");
+    return mode === "refused" ? { ok: [false, "unsupported"] } : {};
+  };
+  client.watchPresence(() => {});
+  client.sharePresence(true);
+  if (mode === "closed") relay.out(["CLOSED", "presence", "unsupported"]);
+  await vi.advanceTimersByTimeAsync(31_000);
+  expect(lost).not.toHaveBeenCalled();
+  expect(relay.events).toHaveLength(mode === "silent" ? 2 : 1);
+  relay.answer = () => ({ ok: [true, ""] });
+  await expect(say(client)).resolves.toMatchObject({ text: "Same" });
+});
 
 it("sends the same text twice in one second as two messages", async () => {
   const { client } = await connected();
