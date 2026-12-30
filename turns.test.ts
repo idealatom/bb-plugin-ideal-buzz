@@ -1,18 +1,23 @@
 // How a conversation moves between the relay and the agent's thread. The relay is a fake.
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { createFakePluginHost, makePluginAgentConfigurationContext, makeThreadResponse } from "@get-bb/plugin-sdk/testing";
 import { expect, it, onTestFinished, vi } from "vitest";
-import type { BuzzState, Terms } from "./contract.js";
+import type { BuzzState, Message, Terms } from "./contract.js";
 import { DEFAULT_RULES } from "./prompts.js";
 import plugin from "./server.js";
 
 const relay = vi.hoisted(() => ({
   count: 0,
   posted: [] as { type: string; text: string; files?: unknown[] }[],
+  postedTo: [] as string[],
+  /** Downloads fail. */
+  lost: false,
   uploaded: [] as string[],
   online: true,
-  refused: false,
-  profile: { name: "Me on the relay", picture: null } as { name: string; picture: string | null },
+  refused: "",
+  /** What each server keeps about this user. */
+  profiles: {} as Record<string, { name: string; picture: string | null }>,
   deliver: (_messages: unknown[]) => {},
   deliverTo: (_channel: string, _messages: unknown[]) => {},
 }));
@@ -23,15 +28,16 @@ vi.mock("./buzz.js", async (original) => ({
   ...(await original<typeof import("./buzz.js")>()),
   BuzzClient: class {
     pubkey = "me";
+    constructor(private host: string) {}
     #close = (_reason: string) => {};
     async connect(signal: AbortSignal) {
-      if (relay.refused) throw new Error("not a member");
+      if (relay.refused === this.host) throw new Error("not a member");
       signal.addEventListener("abort", () => this.close(), { once: true });
       return { closed: new Promise<string>((resolve) => (this.#close = resolve)) };
     }
     close = () => this.#close("closed");
     async watchProfiles(on: (key: string, profile: { name: string }) => void) {
-      on("me", relay.profile);
+      if (relay.profiles[this.host]) on("me", relay.profiles[this.host]!);
       on("peter", { name: "Peter" });
       on("rustam", { name: "Rustam" });
     }
@@ -43,7 +49,11 @@ vi.mock("./buzz.js", async (original) => ({
       relay.deliverTo = on;
       relay.deliver([{ ...incoming("peter", "start", "Hi"), id: "opening" }]);
     }
-    async publishProfile(profile: typeof relay.profile) { relay.profile = profile; }
+    async publishProfile(profile: { name: string; picture: string | null }) { relay.profiles[this.host] = profile; }
+    async download() {
+      if (relay.lost) throw new Error("connection lost");
+      return Buffer.from("content");
+    }
     async upload(name: string) {
       relay.uploaded.push(name);
       return { name, size: 1, sha256: "0", url: "u" };
@@ -51,6 +61,7 @@ vi.mock("./buzz.js", async (original) => ({
     async post(_: string, message: { type: string; text: string; files?: unknown[] }) {
       if (!relay.online) throw new Error("offline");
       relay.posted.push(message);
+      relay.postedTo.push(this.host);
       return { ...incoming("me", message.type, message.text), files: message.files ?? [] };
     }
   },
@@ -58,21 +69,28 @@ vi.mock("./buzz.js", async (original) => ({
 
 async function conversation(terms: Partial<Terms> = {}) {
   relay.posted = [];
+  relay.postedTo = [];
   relay.uploaded = [];
   relay.online = true;
-  relay.refused = false;
-  relay.profile = { name: "Me on the relay", picture: null };
+  relay.refused = "";
+  relay.lost = false;
+  relay.profiles = { "buzz.example.com": { name: "Me on the relay", picture: null } };
   const pending: { status: string }[] = [];
   const spawn = vi.fn(async () => makeThreadResponse({ id: "work" }));
   const send = vi.fn(async () => ({ ok: true, delivery: "sent", messageSequence: null }));
   const markRead = vi.fn(async () => ({ ok: true }));
+  /** The thread's latest turns, newest first, as bb records them. */
+  let turns: unknown[] = [];
   const notified = vi.fn(async (_call: { input: { title: string; body: string; threadId?: string } }) => ({ ok: true }));
   const { bb, harness } = createFakePluginHost({
     pluginId: "ideal-buzz",
     settings: { secretKey: "1".repeat(64) },
-    sdk: { threads: {
+    sdk: { system: { config: async () => ({ primaryHostId: "here" }) }, threads: {
       spawn, send, markRead, interactions: { list: async () => pending },
-      events: { list: async () => [{ seq: 7, scope: { kind: "turn", turnId: "t1" } }] },
+      events: {
+        list: async ({ types }: { types: string[] }) =>
+          types.includes("turn/completed") ? turns : [{ seq: 7, scope: { kind: "turn", turnId: "t1" } }],
+      },
     }, plugins: { callRpc: notified } } as any,
   });
   await bb.storage.kv.set("host", "buzz.example.com");
@@ -102,6 +120,14 @@ async function conversation(terms: Partial<Terms> = {}) {
     threadMessages: (threadId = "work") => behavior.callRpc("threadMessages", { threadId }),
     start: (to: string, files: string[] = [], threadId = "work") =>
       behavior.callAgentTool("buzz_start", { to, topic: "New", message: "Invite", files, waiting_for: "peer" }, { threadId, projectId: "p" }),
+    /** Who wrote the messages of the turn that ends next: this plugin or the user. */
+    asked: (...by: ("buzz" | "user")[]) => {
+      const end = { type: "turn/completed", data: {} };
+      const requests = by.map((who) => ({
+        type: "client/turn/requested", data: who === "buzz" ? { originPluginId: "ideal-buzz" } : {},
+      }));
+      turns = [end, ...requests, end, { type: "client/turn/requested", data: {} }];
+    },
     /** bb starts a turn in the working thread; the user has or has not read what was there before. */
     active: (read: boolean) => behavior.emitThreadEvent("thread.active", {
       thread: makeThreadResponse({ id: "work", lastReadAt: read ? 20 : 5, latestAttentionAt: 10 }),
@@ -154,7 +180,7 @@ it("lists a thread's messages both ways, with the beginning of their text but no
   const messages = await c.threadMessages();
   expect(messages).toMatchObject([
     { id: "opening", conversationId: "c1", mine: false, type: "start", text: "Hi", turnId: null },
-    { conversationId: "c1", mine: true, type: "say", files: ["turns.test.ts"], turnId: "t1", afterSeq: 7 },
+    { conversationId: "c1", mine: true, type: "say", files: [{ name: "turns.test.ts" }], turnId: "t1", afterSeq: 7 },
     { mine: true, type: "start", text: "Invite", turnId: "t1", afterSeq: 7 },
   ]);
   expect((messages as { text: string }[])[1]!.text).toHaveLength(600);
@@ -312,27 +338,101 @@ it("takes the user's name and picture from the relay and changes them there", as
   const picture = "data:image/png;base64,iVBORw0KGgo=";
   await c.harness.behavior.callRpc("setProfile", { picture });
   await c.harness.behavior.callRpc("setProfile", { name: "New name" });
-  expect(relay.profile).toEqual({ name: "New name", picture });
+  expect(relay.profiles).toEqual({ "buzz.example.com": { name: "New name", picture } });
   expect(await c.app()).toMatchObject({ me: { name: "New name" }, pictures: { me: picture } });
   await expect(c.harness.behavior.callRpc("setProfile", { name: " " })).rejects.toThrow();
 });
 
-it("leaves the server and says at once why it cannot join another one", async () => {
+it("gives every server the same name and picture", async () => {
   const c = await conversation();
-  await c.harness.behavior.callRpc("leave", null);
-  await vi.waitFor(async () => expect(await c.app()).toMatchObject({ host: null, error: null, people: [], connection: "offline" }));
-  relay.refused = true;
-  const join = () => c.harness.behavior.callRpc("join", { invite: "other.example.com", name: "Me" });
-  await expect(join()).rejects.toThrow("not a member");
-  expect(await c.app()).toMatchObject({ host: null, error: null });
-  relay.refused = false;
-  await join();
-  expect(await c.app()).toMatchObject({ host: "other.example.com", connection: "online", me: { name: "Me" } });
+  const call = (method: string, input: unknown) => c.harness.behavior.callRpc(method, input);
+  const [first, second] = ["buzz.example.com", "other.example.com"];
+  const picture = "data:image/png;base64,iVBORw0KGgo=";
+  await call("setProfile", { picture });
+  relay.profiles[second] = { name: "Someone I was there", picture: null };
+  await call("join", { invite: second });
+  expect(relay.profiles[second]).toEqual({ name: "Me on the relay", picture });
+  await call("setProfile", { name: "New name" });
+  expect(relay.profiles[first]!.name).toBe("Me on the relay");
+  await call("activate", { host: first });
+  await vi.waitFor(() => expect(relay.profiles[first]).toEqual({ name: "New name", picture }));
+  expect(await c.app()).toMatchObject({ me: { name: "New name" }, pictures: { me: picture } });
+});
+
+it("keeps several servers and talks only through the active one", async () => {
+  const c = await conversation();
+  const call = (method: string, input: unknown) => c.harness.behavior.callRpc(method, input);
+  const [first, second] = ["buzz.example.com", "other.example.com"];
+  await c.accept();
+  await call("join", { invite: second });
+  expect(await c.app()).toMatchObject({ host: second, connection: "online", servers: [first, second] });
+
+  // The first server's conversation waits, keeps its names and never reaches the second one.
+  expect(await c.state()).toMatchObject({ id: "c1", host: first, status: "open", peer: { name: "Peter" } });
+  expect(await c.share("Wrong server", [file])).toMatchObject({ isError: true, content: [{ text: expect.stringContaining(first) }] });
+  await expect(c.stop()).rejects.toThrow(first);
+  relay.deliver([incoming("peter", "say", "Sent through the second server")]);
+  await c.start("Rustam");
+  expect((await c.conversations()).map(({ host, messageCount }) => [host, messageCount]).sort()).toEqual([[first, 1], [second, 1]]);
+  expect(relay.uploaded).toEqual([]);
+  expect(relay.postedTo).toEqual([second]);
+
+  await call("activate", { host: first });
+  await vi.waitFor(async () => expect(await c.app()).toMatchObject({ host: first, connection: "online" }));
+  expect(await c.share("Right server")).not.toHaveProperty("isError", true);
+  expect(relay.postedTo).toEqual([second, first]);
+  await expect(call("activate", { host: "unknown.example.com" })).rejects.toThrow("Join this server first");
+});
+
+it("stays on its server when another one refuses", async () => {
+  const c = await conversation();
+  relay.refused = "other.example.com";
+  await expect(c.harness.behavior.callRpc("join", { invite: "other.example.com" })).rejects.toThrow("not a member");
+  await vi.waitFor(async () => expect(await c.app()).toMatchObject({
+    host: "buzz.example.com", connection: "online", error: null, servers: ["buzz.example.com"],
+  }));
+});
+
+it("ends a server's conversations on leaving it and goes on with the next one", async () => {
+  const c = await conversation();
+  const leave = (host: string) => c.harness.behavior.callRpc("leave", { host });
+  await c.accept();
+  await c.harness.behavior.callRpc("join", { invite: "other.example.com" });
+  await c.harness.behavior.callRpc("activate", { host: "buzz.example.com" });
+  await vi.waitFor(async () => expect(await c.app()).toMatchObject({ host: "buzz.example.com", connection: "online" }));
+  await leave("buzz.example.com");
+  expect(relay.posted).toMatchObject([{ type: "stop" }]);
+  expect((await c.state()).status).toBe("closed");
+  await vi.waitFor(async () => expect(await c.app()).toMatchObject({
+    host: "other.example.com", connection: "online", servers: ["other.example.com"],
+  }));
+  await leave("other.example.com");
+  await vi.waitFor(async () => expect(await c.app()).toMatchObject({ host: null, error: null, people: [], servers: [], connection: "offline" }));
+});
+
+it("knows whose agent is working on the next message", async () => {
+  const c = await conversation({ messageLimit: 3 });
+  const working = async () => (await c.state()).working;
+  expect(await working()).toBeNull();
+  await c.accept();
+  expect(await working()).toBe("mine");
+  await c.share("Question");
+  await c.idle("Asked");
+  expect(await working()).toBe("theirs");
+  relay.deliver([incoming("peter", "say", "Answer")]);
+  await vi.waitFor(async () => expect(await working()).toBe("mine"));
+  await c.idle("Nothing to add");
+  expect(await working()).toBeNull();
+  await c.share("For you", [], "work", "user");
+  expect(await working()).toBeNull();
+  await c.share("The last one before the pause");
+  expect(await c.state()).toMatchObject({ status: "paused", working: null });
 });
 
 it("calls the user only when their agent waits for them", async () => {
   const c = await conversation({ messageLimit: 4 });
   await c.accept();
+  c.asked("buzz");
   const turn = async (read: boolean, ...waiting: ("peer" | "user")[]) => {
     c.markRead.mockClear();
     await c.active(read);
@@ -346,6 +446,42 @@ it("calls the user only when their agent waits for them", async () => {
   expect(await turn(true, "peer")).toBe("calls"); // the limit paused the conversation
   await c.resume();
   expect(await turn(false, "peer")).toBe("calls"); // an earlier result is still unread
+  c.asked("user");
+  expect(await turn(true, "peer")).toBe("calls"); // the answer to the user's own message
+  c.asked("user", "buzz");
+  expect(await turn(true, "peer")).toBe("calls"); // the user wrote in the middle of the turn
+});
+
+it("keeps a copy of every file, also of one that could not be downloaded at first", async () => {
+  const c = await conversation();
+  const files = async () => {
+    const { messages } = (await c.harness.behavior.callRpc("messages", { id: "c1" })) as { messages: Message[] };
+    return messages.flatMap((m) => m.files);
+  };
+  await c.accept();
+  await c.share("Mine", [file]);
+  expect(readFileSync((await files())[0]!.path!, "utf8")).toBe(readFileSync(file, "utf8"));
+  relay.lost = true;
+  const theirs = { name: "theirs.txt", size: 7, sha256: "1", url: "u", mime: "text/plain" };
+  relay.deliver([{ ...incoming("peter", "say", "Look"), files: [theirs] }]);
+  await vi.waitFor(async () => expect((await files())[1]).toEqual({ name: "theirs.txt", size: 7, path: null }));
+  relay.lost = false;
+  await c.reconnect();
+  await vi.waitFor(async () => expect((await files())[1]!.path).not.toBeNull());
+  expect(readFileSync((await files())[1]!.path!, "utf8")).toBe("content");
+});
+
+it("clears ended conversations from the list for good", async () => {
+  const c = await conversation();
+  const clear = () => c.harness.behavior.callRpc("clear", { ids: ["c1"] });
+  await clear();
+  expect(await c.state()).toMatchObject({ status: "invited", hidden: false });
+  await c.accept();
+  await c.stop();
+  await clear();
+  await c.reconnect();
+  await vi.waitFor(async () => expect((await c.app()).connection).toBe("online"));
+  expect(await c.conversations()).toMatchObject([{ id: "c1", status: "closed", hidden: true }]);
 });
 
 it("changes the rules of a running conversation from the next message on", async () => {

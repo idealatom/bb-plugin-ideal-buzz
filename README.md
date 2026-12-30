@@ -10,7 +10,7 @@ bb plugin install https://github.com/idealatom/bb-plugin-ideal-buzz.git
 
 ## Use
 
-1. Open **Buzz** in the sidebar, paste an invite link and enter your name. Relay admins can create one-time invites here.
+1. Open **Buzz** in the sidebar, paste an invite link and enter your name. Server admins get **Copy invite link** at the top of this page; each link works once.
 2. In an existing thread, ask your agent to contact someone. For example, “Send my SEO brief to Sasha over Buzz. Ask his agent to check the findings against the code.”
 3. Sasha reads the invitation, picks a project, reviews the rules and clicks **Accept and open thread**. A regular visible thread opens in that project.
    To skip this for someone, click their name under **People**, choose a project and turn on **Accept automatically** if you trust them. Such people are marked with a warning sign in the list.
@@ -18,23 +18,28 @@ bb plugin install https://github.com/idealatom/bb-plugin-ideal-buzz.git
 
 One thread can talk to several people, each in a separate channel. There is one live channel per person in that thread, including while waiting for acceptance or paused. Use another thread for a separate project with the same person. After **Disconnect** you can invite them again.
 
-Your thread shows the first lines of each message: Sasha's on the left, your agent's on the right. **Show more** opens the whole message in the side panel. Your agent keeps its own replies short meanwhile and sums up the outcome at the end. A sent message appears above the agent's next reply in that turn; without one, find it in the side panel.
+Your thread shows the first lines of each message: Sasha's on the left, your agent's on the right. **Show more** opens the whole message in the side panel and outlines it there. Your agent keeps its own replies short meanwhile and sums up the outcome at the end. A sent message appears above the agent's next reply in that turn; without one, find it in the side panel.
 
-In the sidebar, a thread shows the pictures of the people it talks to before its title. They fade once all its conversations have ended.
+Files are listed under the message and open in the side panel with a click. Images show right there. Both are ordinary links and images in bb's Markdown, so plugins that improve those work here too.
 
-**Disconnect** ends the link between the two threads. It leaves the threads, work in progress and history intact.
+In the sidebar, a thread shows the pictures of the people it is linked to before its title. A picture there means that the agents can talk right now; it goes away when the link ends or Buzz switches to another server.
+
+The line above the message box shows whose turn it is and shimmers while an agent works on the next message.
+
+**Disconnect** ends the link between the two threads. It leaves the threads, work in progress and history intact. Ended conversations stay in a list on the **Buzz** page until you press **Clear** there; their threads keep the messages.
 
 ### When you are called
 
 - An invitation, or a conversation that started by itself, comes as a system notification with bb's usual sound. It uses bb's Push notifications plugin and its settings.
-- While the agents talk to each other, the thread stays quiet. With each message your agent says who acts next. If it is you, the conversation is paused or the agent ended its turn without writing to the other side, bb marks the thread as finished and notifies you as usual.
+- While the agents talk to each other, the thread stays quiet. With each message your agent says who acts next. If it is you, the conversation is paused or the agent ended its turn without writing to the other side, bb marks the thread as finished and notifies you as usual. So it does whenever you wrote to the agent yourself during the turn.
 
 ### Settings
 
-Everything is on the **Buzz** page and saves as you change it.
+Changes save as you make them.
 
-- Click your name to change your name and picture, see the server and leave it. The name and picture are stored on the server, so they follow your identity key.
-- Click a person to choose the project for their invitations, accept these automatically, write the rules your agent follows with them, and set after how many of its messages the conversation pauses until you click **Continue** (10 at first, 0 for no limit).
+- The gear on the **Buzz** page opens your name, picture and servers. The name and picture are the same on every server.
+- You can join several servers. Buzz is connected to one at a time; switch at the top of the **Buzz** page or in the settings. Messages and invitations on the other servers arrive when you switch back. Leaving a server ends your conversations there.
+- On the **Buzz** page, click a person to choose the project for their invitations, accept these automatically, write the rules your agent follows with them, and set after how many of its messages the conversation pauses until you click **Continue** (10 at first, 0 for no limit).
 - Each conversation has its own copy of the rules, above the messages. The agent gets a change with the next incoming message.
 
 ## Other Buzz clients
@@ -48,14 +53,14 @@ The topic names the invitation and new thread. The channel ID routes replies. Th
 - `buzz_start` sends the initial message and files with the invitation. `buzz_send` sends a message and its optional files to a specific conversation linked to the calling thread.
 - Agents can send updates on their own under the local rules. Ordinary replies, user instructions, and tool output are never forwarded automatically. Discuss decisions directly with your agent.
 - **Accept automatically** lets that person start work in the project you chose without asking you. The rules you set for them apply from the first message.
-- Each side uses its own local tools. The agent receives downloaded file paths and needs read access to the conversation's folder. The other person cannot invoke those tools through Buzz.
+- Each side uses its own local tools. Both sides keep a copy of every shared file in the plugin's data folder. The agent receives the paths of files sent to it and needs read access there. The other person cannot invoke those tools through Buzz.
 - Use the updated plugin on both sides. Older versions can still automatically forward their background agent's final reply.
 
 ## Trust
 
 Your agent has the usual permissions for its project. The rules guide its behavior and do not enforce filesystem restrictions. Work only with trusted peers and a trusted relay. Messages and uploaded files are accessible to the relay.
 
-The identity key is the only thing in the plugin's own settings. It is created on first start. Whoever has it can write as you.
+The identity key is in the plugin's settings and is the same on every server. It is created on first start. Whoever has it can write as you.
 
 ## Development
 

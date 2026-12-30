@@ -1,18 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { ChangeEvent, FormEvent, ReactNode, Ref } from "react";
+import type { ChangeEvent, FormEvent, MouseEvent, ReactNode, Ref } from "react";
 import {
   definePluginApp,
   experimental_copyToClipboard,
   experimental_InfoList as InfoList,
   experimental_InfoSection as InfoSection,
-  experimental_saveFile,
   experimental_THREAD_INFO_SECTION_GROUPS as SECTION_GROUPS,
   experimental_ThreadContextCardRow as ThreadContextCardRow,
   experimental_useAppPanel as useAppPanel,
   experimental_useConversationOutline as useConversationOutline,
   experimental_useFixedTabTarget as useFixedTabTarget,
   experimental_useRpcQuery as useRpcQuery,
-  experimental_usePluginId,
   Markdown,
   useBbNavigate,
   useComposer,
@@ -29,14 +27,18 @@ import type {
 } from "@get-bb/plugin-sdk/app";
 import { toast } from "sonner";
 import {
-  rpcContract, type BuzzState, type Conversation, type Member, type Message, type Person, type Terms, type ThreadMessage,
+  rpcContract, type BuzzState, type Conversation, type Member, type Message, type Person, type SharedFile, type Terms, type ThreadMessage,
 } from "./contract";
 import { HEADING, REF_LENGTH } from "./prompts";
 import { Button } from "@/components/ui/button";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import {
+  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Icon } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
-import { SettingsRow, SettingsRowList, SettingsSection, SettingsWithControl } from "@/components/ui/settings-section";
+import {
+  SETTINGS_CARD_CLASS, SettingsRow, SettingsRowList, SettingsSection, SettingsWithControl,
+} from "@/components/ui/settings-section";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
@@ -118,6 +120,22 @@ function Avatar({ person, state, className }: { person: Person; state: BuzzState
   );
 }
 
+/** Who wrote a message to whom. */
+function Route({ mine, peer, state }: { mine: boolean; peer: Person; state: BuzzState }) {
+  const me = { person: state.me, name: "My agent" };
+  const other = { person: peer, name: peer.name };
+  const [from, to] = mine ? [me, other] : [other, me];
+  return (
+    <>
+      <Avatar person={from.person} state={state} className="size-5 text-[11px]" />
+      <span className="truncate">{from.name}</span>
+      <Icon name="ArrowRight" className="size-3 shrink-0" aria-label="to" />
+      <Avatar person={to.person} state={state} className="size-5 text-[11px]" />
+      <span className="truncate">{to.name}</span>
+    </>
+  );
+}
+
 const PICTURE_SIZE = 128;
 /** Crops the middle square and shrinks it, so that it fits into a Buzz profile. */
 async function toPicture(file: File): Promise<string> {
@@ -156,10 +174,13 @@ function MyPicture({ state }: { state: BuzzState }) {
 }
 
 type Status = { text: string; icon: string; needsMe?: true };
-function statusOf(c: Conversation): Status {
+function statusOf(c: Conversation, state: BuzzState): Status {
   if (c.status === "closed") return { text: "Disconnected", icon: "Check" };
+  if (c.host !== state.host) return { text: `Waits on ${c.host}`, icon: "CloudOff" };
   if (c.status === "invited") return { text: "Answer the invitation", icon: "MessageSquare", needsMe: true };
   if (c.status === "paused") return { text: "Paused until you continue", icon: "Pause", needsMe: true };
+  if (c.working === "mine") return { text: "My agent is on it", icon: "MessageSquare" };
+  if (c.working === "theirs") return { text: `Waiting for ${c.peer.name}`, icon: "MessageSquare" };
   return { text: "Active", icon: "MessageSquare" };
 }
 
@@ -181,7 +202,7 @@ function StatusLine({ status }: { status: Status }) {
 
 /** The topic, and below it what waits for the user or the latest message. */
 function ConversationSummary({ conversation: c, state }: { conversation: Conversation; state: BuzzState }) {
-  const status = statusOf(c);
+  const status = statusOf(c, state);
   return (
     <>
       <Avatar person={c.peer} state={state} />
@@ -208,14 +229,25 @@ function ConversationItem({ conversation, state, selected, onClick }: {
   selected: boolean;
   onClick: () => void;
 }) {
+  const navigate = useBbNavigate();
+  const { threadId } = conversation;
   return (
-    <button
-      type="button"
-      onClick={onClick}
-      className={cn("flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-state-hover", selected && "bg-state-active")}
-    >
-      <ConversationSummary conversation={conversation} state={state} />
-    </button>
+    <div className={cn("flex items-center rounded-md hover:bg-state-hover", selected && "bg-state-active")}>
+      <button type="button" onClick={onClick} className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 px-2 py-1.5 text-left">
+        <ConversationSummary conversation={conversation} state={state} />
+      </button>
+      {threadId && (
+        <button
+          type="button"
+          title="Open thread"
+          aria-label="Open thread"
+          onClick={() => navigate.toThread(threadId)}
+          className="mr-1 shrink-0 cursor-pointer rounded-md p-1.5 text-muted-foreground hover:bg-state-hover hover:text-foreground"
+        >
+          <Icon name="ArrowUpRight" className="size-4" />
+        </button>
+      )}
+    </div>
   );
 }
 
@@ -237,23 +269,28 @@ function Transcript({ conversation, state, target, className }: {
 }) {
   const { id, peer } = conversation;
   const { data, error } = useRpcQuery({ contract: rpcContract, method: "messages", input: { id } });
+  const list = useRef<HTMLDivElement>(null);
   const wanted = useRef<HTMLDivElement>(null);
   const loaded = data !== undefined;
   useEffect(() => {
-    wanted.current?.scrollIntoView({ block: "center" });
-    wanted.current?.animate(FLASH, 1800);
+    if (!list.current || !wanted.current) return;
+    const view = list.current.getBoundingClientRect();
+    const { top } = wanted.current.getBoundingClientRect();
+    // The ring is enough when the message's first line is already in view.
+    if (top < view.top || top + 32 > view.bottom) wanted.current.scrollIntoView({ block: "start" });
+    wanted.current.animate(FLASH, 1800);
   }, [target, loaded]);
   if (error) return <p className="p-3 text-sm text-destructive">{error.message}</p>;
   return (
     // Reversed, so that it opens at the latest message and stays there while new ones arrive.
-    <div className={cn("flex flex-col-reverse overflow-y-auto", className)}>
+    <div ref={list} className={cn("flex flex-col-reverse overflow-y-auto", className)}>
       <div className="mb-auto space-y-3">
         {data?.messages.map((message) => (
           <Bubble
             key={message.id}
             message={message}
-            author={message.mine ? "My agent" : peer.name}
-            avatar={<Avatar person={message.mine ? state.me : peer} state={state} className="size-5" />}
+            route={<Route mine={message.mine} peer={peer} state={state} />}
+            state={state}
             textRef={message.id === target?.message ? wanted : undefined}
           />
         ))}
@@ -262,13 +299,66 @@ function Transcript({ conversation, state, target, className }: {
   );
 }
 
-function Bubble({ message, author, avatar, textRef }: {
+function fileSize(bytes: number): string {
+  return bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
+const isImage = ({ name }: SharedFile) => /\.(png|jpe?g|gif|webp|avif|svg)$/i.test(name);
+const label = ({ name }: SharedFile) => `[${name.replace(/[[\]\\]/g, "\\$&")}]`;
+const fileUrl = (path: string) => `file://${path.split("/").map(encodeURIComponent).join("/")}`;
+
+/**
+ * The files of a message, apart from its text. They are links and images in bb's own Markdown, so plugins
+ * that improve links and images in the chat do so here. A click opens a file in bb's side panel.
+ */
+function Files({ files, state }: { files: SharedFile[]; state: BuzzState }) {
+  const navigate = useBbNavigate();
+  if (files.length === 0) return null;
+  const target = (path: string) => ({ kind: "host" as const, hostId: state.machine!, path });
+  const images = files.filter((file) => file.path && isImage(file));
+  return (
+    <div className="mt-2 flex flex-col items-start gap-1.5">
+      {images.length > 0 && (
+        <Markdown
+          content={images.map((file) => `!${label(file)}(<${file.path}>)`).join("\n")}
+          experimental_document={{ threadId: null, rootPath: "/", target: target(images[0]!.path!) }}
+        />
+      )}
+      {files.filter((file) => !images.includes(file)).map((file, index) => {
+        const { name, size, path } = file;
+        const open = (event: MouseEvent) => {
+          event.preventDefault();
+          event.stopPropagation();
+          navigate.experimental_openFilePreview({ target: target(path!), location: null });
+        };
+        return (
+          <div
+            key={index}
+            title={path ? undefined : "Not downloaded yet"}
+            onClickCapture={path ? open : undefined}
+            className={cn(
+              "flex max-w-full items-center gap-2 rounded-md border border-border bg-background px-2.5 py-1.5 text-sm",
+              path && "cursor-pointer hover:bg-state-hover",
+            )}
+          >
+            <Icon name="Paperclip" className="size-3.5 shrink-0 text-muted-foreground" />
+            {path
+              ? <Markdown content={`${label(file)}(${fileUrl(path)})`} className="min-w-0 wrap-anywhere" />
+              : <span className="min-w-0 wrap-anywhere text-muted-foreground">{name}</span>}
+            <span className="shrink-0 text-xs text-muted-foreground">{fileSize(size)}</span>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function Bubble({ message, route, state, textRef }: {
   message: Message;
-  author: string;
-  avatar: ReactNode;
+  route: ReactNode;
+  state: BuzzState;
   textRef?: Ref<HTMLDivElement>;
 }) {
-  const pluginId = experimental_usePluginId();
   const [copied, setCopied] = useState(false);
   useEffect(() => {
     if (!copied) return;
@@ -282,15 +372,18 @@ function Bubble({ message, author, avatar, textRef }: {
   const time = isToday(message.createdAt) ? clock(message.createdAt) : `${day(message.createdAt)}, ${clock(message.createdAt)}`;
   return (
     <div className={cn("group flex flex-col gap-1", message.mine ? "items-end" : "items-start")}>
-      <span className={cn("flex items-center gap-1.5 text-xs text-muted-foreground", message.mine && "flex-row-reverse")}>
-        {avatar}
-        {author} · {time}
+      <span className="flex max-w-full items-center gap-1.5 text-xs text-muted-foreground">
+        {route}
+        <span className="shrink-0">· {time}</span>
         <button
           type="button"
           title="Copy as Markdown"
           aria-label="Copy as Markdown"
           onClick={copy}
-          className="cursor-pointer rounded p-1 opacity-0 hover:bg-state-hover hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100"
+          className={cn(
+            "cursor-pointer rounded p-1 opacity-0 hover:bg-state-hover hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100",
+            message.mine && "order-first",
+          )}
         >
           <Icon name={copied ? "Check" : "Copy"} className="size-3" />
         </button>
@@ -298,40 +391,21 @@ function Bubble({ message, author, avatar, textRef }: {
       <div
         ref={textRef}
         className={cn(
-          "max-w-[85%] rounded-lg border border-border px-3 py-2 text-sm",
+          // Scrolling to a message keeps the line above it in view.
+          "max-w-[85%] scroll-mt-10 rounded-lg border border-border px-3 py-2 text-sm",
           message.mine ? "bg-secondary" : "bg-card",
         )}
       >
         <Markdown content={message.text} />
-        {message.files.map((file, index) => {
-          const url = `/api/v1/plugins/${pluginId}/http/file?message=${message.id}&index=${index}`;
-          const label = `${file.name} (${Math.max(1, Math.round(file.size / 1024))} KB)`;
-          return file.downloadable ? (
-            <a
-              key={index}
-              href={url}
-              download={file.name}
-              className="mt-1 block underline underline-offset-4"
-              onClick={(event) => {
-                event.preventDefault();
-                void experimental_saveFile({ fileName: file.name, url });
-              }}
-            >
-              {label}
-            </a>
-          ) : (
-            <span key={index} className="mt-1 block text-muted-foreground">
-              {label}
-            </span>
-          );
-        })}
+        <Files files={message.files} state={state} />
       </div>
     </div>
   );
 }
 
-/** Ends the conversation for both sides, so it asks once more in place. */
-function ConfirmButton({ label, confirm, action, className }: {
+/** For what cannot be undone: asks once more in place. */
+function ConfirmButton({ icon, label, confirm, action, className }: {
+  icon: string;
   label: string;
   confirm: string;
   action: () => Promise<unknown>;
@@ -354,27 +428,41 @@ function ConfirmButton({ label, confirm, action, className }: {
       onClick={click}
       className={cn(!asking && "border-destructive/50 text-destructive-text hover:bg-destructive/10 hover:text-destructive-text", className)}
     >
+      <Icon name={icon} />
       {asking ? confirm : label}
     </Button>
   );
 }
 
-/** Continue and disconnect, wherever a running conversation is shown. */
-function Controls({ conversation: { id, status }, className }: { conversation: Conversation; className?: string }) {
+/** What the user can do with a running conversation, wherever it is shown. */
+function Controls({ conversation: c, state, className }: { conversation: Conversation; state: BuzzState; className?: string }) {
   const rpc = useRpc<typeof rpcContract>();
+  const { id, host } = c;
+  if (!isLive(c)) return null;
+  if (host && host !== state.host) {
+    return (
+      <Button size="sm" variant="outline" className={className} onClick={() => rpc.call("activate", { host }).catch(showError)}>
+        <Icon name="Plug02" /> Switch to this server
+      </Button>
+    );
+  }
   return (
     <>
-      {status === "paused" && (
-        <Button size="sm" className={className} onClick={() => rpc.call("resume", { id }).catch(showError)}>Continue</Button>
+      {c.status === "paused" && (
+        <Button size="sm" className={className} onClick={() => rpc.call("resume", { id }).catch(showError)}>
+          <Icon name="Play" /> Continue
+        </Button>
       )}
-      {(status === "open" || status === "paused") && (
-        <ConfirmButton label="Disconnect" confirm="Disconnect now?" action={() => rpc.call("stop", { id })} className={className} />
-      )}
+      <ConfirmButton
+        icon="ElectricPlugs" label="Disconnect" confirm="Disconnect now?"
+        action={() => rpc.call("stop", { id })} className={className}
+      />
     </>
   );
 }
 
-function JoinForm({ name }: { name: string }) {
+/** Asks for a `name` only with the first server; later ones get the same. */
+function JoinForm({ name, onClose }: { name?: string; onClose?: () => void }) {
   const rpc = useRpc<typeof rpcContract>();
   const [invite, setInvite] = useState("");
   const [myName, setMyName] = useState(name);
@@ -386,6 +474,7 @@ function JoinForm({ name }: { name: string }) {
     setError(null);
     try {
       await rpc.call("join", { invite, name: myName });
+      onClose?.();
     } catch (cause) {
       setError(errorText(cause));
     } finally {
@@ -393,23 +482,22 @@ function JoinForm({ name }: { name: string }) {
     }
   };
   return (
-    <form onSubmit={submit} className="mx-auto mt-10 w-full max-w-sm space-y-4 p-4">
-      <div className="space-y-1">
-        <h1 className="font-medium">Connect to a Buzz server</h1>
-        <p className="text-sm text-muted-foreground">
-          Your agents and your teammates' agents talk through it. Ask a teammate for an invite link.
-        </p>
-      </div>
+    <form onSubmit={submit} className="max-w-sm space-y-4">
       <label className="block space-y-1 text-sm">
         <span>Invite link</span>
         <Input value={invite} onChange={(event) => setInvite(event.target.value)} placeholder="https://…/invite/…" required />
       </label>
-      <label className="block space-y-1 text-sm">
-        <span>Your name</span>
-        <Input value={myName} onChange={(event) => setMyName(event.target.value)} maxLength={60} required />
-      </label>
+      {myName !== undefined && (
+        <label className="block space-y-1 text-sm">
+          <span>Your name</span>
+          <Input value={myName} onChange={(event) => setMyName(event.target.value)} maxLength={60} required />
+        </label>
+      )}
       {error && <p role="alert" className="text-sm text-destructive-text">{error}</p>}
-      <Button type="submit" disabled={pending}>{pending ? "Joining…" : "Join"}</Button>
+      <div className="flex gap-2">
+        <Button type="submit" size="sm" disabled={pending}>{pending ? "Joining…" : "Join"}</Button>
+        {onClose && <Button type="button" size="sm" variant="outline" disabled={pending} onClick={onClose}>Cancel</Button>}
+      </div>
     </form>
   );
 }
@@ -476,24 +564,6 @@ function ProjectSelect({ value, onChange, none, required }: {
 }
 
 const personPath = (person: Person) => `person-${person.pubkey}`;
-const SETTINGS_PATH = "settings";
-
-/** A page of settings beside the list. Everything on it saves itself. */
-function SettingsPage({ title, avatar, children }: { title: string; avatar?: ReactNode; children: ReactNode }) {
-  return (
-    <div className="overflow-y-auto p-5">
-      <div className="mx-auto max-w-2xl space-y-6">
-        <header className="flex items-center gap-2.5">
-          {avatar}
-          <h1 className="min-w-0 flex-1 truncate text-base font-medium">{title}</h1>
-          <span className="shrink-0 text-xs text-muted-foreground">Changes save automatically</span>
-        </header>
-        {children}
-      </div>
-    </div>
-  );
-}
-
 const Row = ({ children }: { children: ReactNode }) => <SettingsRow>{children}</SettingsRow>;
 
 /** How to deal with one person. */
@@ -507,57 +577,64 @@ function PersonSettings({ person, state }: { person: Member; state: BuzzState })
     (value) => /^\d{1,3}$/.test(value),
   );
   return (
-    <SettingsPage title={person.name} avatar={<Avatar person={person} state={state} className="size-8 text-sm" />}>
-      <SettingsSection title={`When ${person.name} invites you`}>
-        <SettingsRowList>
-          <Row>
-            <SettingsWithControl label="Project" description="New threads open here.">
-              <ProjectSelect
-                value={person.projectId ?? ""}
-                onChange={(projectId) => save({ projectId: projectId || null }).catch(showError)}
-                none="Ask every time"
-              />
-            </SettingsWithControl>
-          </Row>
-          <Row>
-            <SettingsWithControl
-              label="Accept automatically"
-              description={person.projectId
-                ? "A thread opens and your agent starts to work without asking you. Only for people you trust."
-                : "Choose a project first."}
-            >
-              <Switch
-                aria-label="Accept automatically"
-                checked={person.autoAccept}
-                disabled={!person.projectId}
-                onCheckedChange={(autoAccept) => save({ autoAccept }).catch(showError)}
-              />
-            </SettingsWithControl>
-          </Row>
-        </SettingsRowList>
-      </SettingsSection>
-      <SettingsSection title="Your agent">
-        <SettingsRowList>
-          <Row>
-            <SettingsWithControl
-              label="Rules"
-              description={`Used in new conversations with ${person.name}. Each conversation has its own copy that you can change.`}
-              controlPlacement="below"
-            >
-              <Textarea {...rules} aria-label="Rules" rows={6} maxLength={8000} className="text-sm" />
-            </SettingsWithControl>
-          </Row>
-          <Row>
-            <SettingsWithControl
-              label="Pause after"
-              description="Messages your agent may send before it waits for you to continue. 0 means no limit."
-            >
-              <Input {...limit} aria-label="Messages before a pause" inputMode="numeric" className="h-8 w-20 text-right" />
-            </SettingsWithControl>
-          </Row>
-        </SettingsRowList>
-      </SettingsSection>
-    </SettingsPage>
+    <div className="overflow-y-auto p-5">
+      <div className="mx-auto max-w-2xl space-y-6">
+        <header className="flex items-center gap-2.5">
+          <Avatar person={person} state={state} className="size-8 text-sm" />
+          <h1 className="min-w-0 flex-1 truncate text-base font-medium">{person.name}</h1>
+          <span className="shrink-0 text-xs text-muted-foreground">Changes save automatically</span>
+        </header>
+        <SettingsSection title={`When ${person.name} invites you`}>
+          <SettingsRowList>
+            <Row>
+              <SettingsWithControl label="Project" description="New threads open here.">
+                <ProjectSelect
+                  value={person.projectId ?? ""}
+                  onChange={(projectId) => save({ projectId: projectId || null }).catch(showError)}
+                  none="Ask every time"
+                />
+              </SettingsWithControl>
+            </Row>
+            <Row>
+              <SettingsWithControl
+                label="Accept automatically"
+                description={person.projectId
+                  ? "A thread opens and your agent starts to work without asking you. Only for people you trust."
+                  : "Choose a project first."}
+              >
+                <Switch
+                  aria-label="Accept automatically"
+                  checked={person.autoAccept}
+                  disabled={!person.projectId}
+                  onCheckedChange={(autoAccept) => save({ autoAccept }).catch(showError)}
+                />
+              </SettingsWithControl>
+            </Row>
+          </SettingsRowList>
+        </SettingsSection>
+        <SettingsSection title="Your agent">
+          <SettingsRowList>
+            <Row>
+              <SettingsWithControl
+                label="Rules"
+                description={`Used in new conversations with ${person.name}. Each conversation has its own copy that you can change.`}
+                controlPlacement="below"
+              >
+                <Textarea {...rules} aria-label="Rules" rows={6} maxLength={8000} className="text-sm" />
+              </SettingsWithControl>
+            </Row>
+            <Row>
+              <SettingsWithControl
+                label="Pause after"
+                description="Messages your agent may send before it waits for you to continue. 0 means no limit."
+              >
+                <Input {...limit} aria-label="Messages before a pause" inputMode="numeric" className="h-8 w-20 text-right" />
+              </SettingsWithControl>
+            </Row>
+          </SettingsRowList>
+        </SettingsSection>
+      </div>
+    </div>
   );
 }
 
@@ -570,50 +647,77 @@ function ConnectionDot({ state }: { state: BuzzState }) {
   return <span aria-hidden className="size-1.5 shrink-0 rounded-full" style={{ backgroundColor: color }} />;
 }
 
-/** Who I am in Buzz and where. */
-function MySettings({ state }: { state: BuzzState }) {
+/** Leaving also ends what still runs there. */
+function LeaveButton({ host, state }: { host: string; state: BuzzState }) {
   const rpc = useRpc<typeof rpcContract>();
-  const navigate = useBbNavigate();
+  const running = state.conversations.filter((c) => c.host === host && c.status !== "closed").length;
+  return (
+    <ConfirmButton
+      icon="CircleX" label="Leave"
+      confirm={running === 0 ? "Leave now?" : `End ${running} ${running === 1 ? "conversation" : "conversations"} and leave?`}
+      action={() => rpc.call("leave", { host })}
+    />
+  );
+}
+
+function MyProfile() {
+  const { rpc, state, error } = useBuzz();
   const name = useAutosave(
-    state.me.name,
+    state?.me.name ?? "",
     (value) => rpc.call("setProfile", { name: value }),
     (value) => value.trim() !== "",
   );
+  if (!state) return <Notice>{error ?? "Loading…"}</Notice>;
   return (
-    <SettingsPage title="Buzz settings">
-      <SettingsSection title="You" description="What others on the server see.">
-        <SettingsRowList>
-          <Row>
-            <SettingsWithControl label="Name">
-              <Input {...name} aria-label="Name" maxLength={60} className="h-8 w-60" />
-            </SettingsWithControl>
-          </Row>
-          <Row>
-            <SettingsWithControl label="Picture"><MyPicture state={state} /></SettingsWithControl>
-          </Row>
-        </SettingsRowList>
-      </SettingsSection>
-      <SettingsSection title="Server">
-        <SettingsRowList>
-          <Row>
+    <div className={SETTINGS_CARD_CLASS}>
+      <SettingsRowList>
+        <Row>
+          <SettingsWithControl label="Name">
+            <Input {...name} aria-label="Name" maxLength={60} className="h-8 w-60" />
+          </SettingsWithControl>
+        </Row>
+        <Row>
+          <SettingsWithControl label="Picture"><MyPicture state={state} /></SettingsWithControl>
+        </Row>
+      </SettingsRowList>
+    </div>
+  );
+}
+
+function Servers() {
+  const { rpc, state, error } = useBuzz();
+  const [adding, setAdding] = useState(false);
+  if (!state) return <Notice>{error ?? "Loading…"}</Notice>;
+  if (state.servers.length === 0) return <div className={SETTINGS_CARD_CLASS}><JoinForm name={state.me.name} /></div>;
+  return (
+    <div className={SETTINGS_CARD_CLASS}>
+      <SettingsRowList>
+        {state.servers.map((host) => (
+          <Row key={host}>
             <SettingsWithControl
-              label={state.host!}
-              description={<span className="flex items-center gap-1.5"><ConnectionDot state={state} />{connectionText(state)}</span>}
+              label={host}
+              description={host === state.host
+                ? <span className="flex items-center gap-1.5"><ConnectionDot state={state} />{connectionText(state)}</span>
+                : "Not active"}
             >
-              <ConfirmButton label="Leave server" confirm="Leave now?" action={() => rpc.call("leave", null)} />
+              <div className="flex flex-wrap gap-2">
+                {host !== state.host && (
+                  <Button size="sm" variant="outline" onClick={() => rpc.call("activate", { host }).catch(showError)}>
+                    <Icon name="Plug02" /> Switch
+                  </Button>
+                )}
+                <LeaveButton host={host} state={state} />
+              </div>
             </SettingsWithControl>
           </Row>
-          <Row>
-            <SettingsWithControl
-              label="Identity key"
-              description="Proves to the server that you are you. Copy it to another bb to be the same person there."
-            >
-              <Button size="sm" variant="outline" onClick={() => navigate.experimental_toSettings()}>Open plugin settings</Button>
-            </SettingsWithControl>
-          </Row>
-        </SettingsRowList>
-      </SettingsSection>
-    </SettingsPage>
+        ))}
+        <Row>
+          {adding
+            ? <JoinForm onClose={() => setAdding(false)} />
+            : <Button size="sm" variant="outline" onClick={() => setAdding(true)}><Icon name="Plus" /> Add a server</Button>}
+        </Row>
+      </SettingsRowList>
+    </div>
   );
 }
 
@@ -671,7 +775,7 @@ function ConversationTitle({ conversation, state }: { conversation: Conversation
         <span className="block truncate text-sm font-medium">{conversation.topic}</span>
         <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
           <span className="truncate">{conversation.peer.name}</span>
-          <StatusLine status={statusOf(conversation)} />
+          <StatusLine status={statusOf(conversation, state)} />
         </span>
       </span>
     </>
@@ -719,9 +823,11 @@ function ConversationView({ conversation, state, target, here, others = [], onCh
         )}
         <div className="flex flex-wrap gap-2">
           {threadId && threadId !== here && (
-            <Button size="sm" variant="outline" onClick={() => navigate.toThread(threadId)}>Open thread</Button>
+            <Button size="sm" variant="outline" onClick={() => navigate.toThread(threadId)}>
+              <Icon name="ArrowUpRight" /> Open thread
+            </Button>
           )}
-          <Controls conversation={conversation} />
+          <Controls conversation={conversation} state={state} />
         </div>
       </header>
       {isLive(conversation) && <Rules key={`rules-${id}`} conversation={conversation} />}
@@ -800,34 +906,20 @@ function Welcome({ state }: { state: BuzzState }) {
   );
 }
 
-function Group({ title, action, children }: { title: string; action?: ReactNode; children: ReactNode }) {
+function Group({ title, children }: { title: string; children: ReactNode }) {
   return (
     <section className="space-y-0.5 text-sm">
-      <div className="flex min-h-6 items-center justify-between gap-2 px-2 text-xs text-muted-foreground">
-        <h2>{title}</h2>
-        {action}
-      </div>
+      <h2 className="flex min-h-6 items-center px-2 text-xs text-muted-foreground">{title}</h2>
       {children}
     </section>
   );
 }
 
-function BuzzPage({ subPath }: PluginNavPanelProps) {
-  const { rpc, state, error } = useBuzz();
+/** Who I am and on which server: switch it, invite to it, or set it up. */
+function ServerHeader({ state }: { state: BuzzState }) {
+  const rpc = useRpc<typeof rpcContract>();
   const navigate = useBbNavigate();
-  const [endedOpen, setEndedOpen] = useState(false);
-  if (!state) return <Notice>{error ?? "Loading…"}</Notice>;
-  if (!state.host) return <JoinForm key={state.me.name} name={state.me.name} />;
-  const show = (path: string) => () => navigate.toPluginPanel("buzz", { subPath: path });
-  const conversations = [...state.conversations].sort((a, b) => b.updatedAt - a.updatedAt);
-  const waiting = conversations.filter((c) => statusOf(c).needsMe);
-  const active = conversations.filter((c) => c.status === "open");
-  const ended = conversations.filter((c) => c.status === "closed");
-  const person = state.people.find((p) => personPath(p) === subPath);
-  const selected = subPath ? conversations.find((c) => c.id === subPath) : (waiting[0] ?? active[0]);
-  const items = (list: Conversation[]) =>
-    list.map((c) => <ConversationItem key={c.id} conversation={c} state={state} selected={c === selected} onClick={show(c.id)} />);
-  const showEnded = endedOpen || selected?.status === "closed";
+  const settings = () => navigate.experimental_toSettings();
   const invite = async () => {
     try {
       const { url } = await rpc.call("invite");
@@ -839,37 +931,82 @@ function BuzzPage({ subPath }: PluginNavPanelProps) {
     }
   };
   return (
+    <section className="space-y-2">
+      <div className="flex items-center gap-1">
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <button
+              type="button"
+              title="Switch server"
+              className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-md p-2 text-left text-sm hover:bg-state-hover"
+            >
+              <Avatar person={state.me} state={state} className="size-8 text-sm" />
+              <span className="min-w-0 flex-1">
+                <span className="block truncate font-medium">{state.me.name}</span>
+                <span className="flex items-center gap-1.5 text-xs text-muted-foreground" title={connectionText(state)}>
+                  <ConnectionDot state={state} />
+                  <span className="truncate">{state.error ?? state.host}</span>
+                </span>
+              </span>
+              <Icon name="ChevronDown" className="size-4 shrink-0 text-muted-foreground" />
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="start" className="w-72" mobileTitle="Switch server">
+            {state.servers.map((host) => (
+              <DropdownMenuItem key={host} onSelect={() => void rpc.call("activate", { host }).catch(showError)}>
+                <span className="min-w-0 flex-1 truncate">{host}</span>
+                {host === state.host && <Icon name="Check" className="size-4 shrink-0" />}
+              </DropdownMenuItem>
+            ))}
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onSelect={settings}><Icon name="Plus" className="size-4" /> Add a server</DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+        <Button variant="ghost" size="icon" className="size-8 shrink-0 text-muted-foreground" aria-label="Buzz settings" onClick={settings}>
+          <Icon name="Settings" />
+        </Button>
+      </div>
+      {state.canInvite && (
+        <Button size="sm" variant="outline" className="w-full" onClick={invite}><Icon name="Link" /> Copy invite link</Button>
+      )}
+    </section>
+  );
+}
+
+function BuzzPage({ subPath }: PluginNavPanelProps) {
+  const { rpc, state, error } = useBuzz();
+  const navigate = useBbNavigate();
+  const [endedOpen, setEndedOpen] = useState(false);
+  if (!state) return <Notice>{error ?? "Loading…"}</Notice>;
+  if (!state.host) {
+    return (
+      <div className="mx-auto mt-10 max-w-sm space-y-4 p-4">
+        <div className="space-y-1">
+          <h1 className="font-medium">Connect to a Buzz server</h1>
+          <p className="text-sm text-muted-foreground">
+            Your agents and your teammates' agents talk through it. Ask a teammate for an invite link.
+          </p>
+        </div>
+        <JoinForm key={state.me.name} name={state.me.name} />
+      </div>
+    );
+  }
+  const show = (path: string) => () => navigate.toPluginPanel("buzz", { subPath: path });
+  const conversations = state.conversations.filter((c) => c.host === state.host && !c.hidden).sort((a, b) => b.updatedAt - a.updatedAt);
+  const waiting = conversations.filter((c) => statusOf(c, state).needsMe);
+  const active = conversations.filter((c) => c.status === "open");
+  const ended = conversations.filter((c) => c.status === "closed");
+  const person = state.people.find((p) => personPath(p) === subPath);
+  const selected = subPath ? conversations.find((c) => c.id === subPath) : (waiting[0] ?? active[0]);
+  const items = (list: Conversation[]) =>
+    list.map((c) => <ConversationItem key={c.id} conversation={c} state={state} selected={c === selected} onClick={show(c.id)} />);
+  const showEnded = endedOpen || selected?.status === "closed";
+  return (
     <BuzzPanels>
       <>
-        <button
-          type="button"
-          title="Buzz settings"
-          onClick={show(SETTINGS_PATH)}
-          className={cn(
-            "flex w-full cursor-pointer items-center gap-2.5 rounded-md p-2 text-left text-sm hover:bg-state-hover",
-            subPath === SETTINGS_PATH && "bg-state-active",
-          )}
-        >
-          <Avatar person={state.me} state={state} className="size-8 text-sm" />
-          <span className="min-w-0 flex-1">
-            <span className="block truncate font-medium">{state.me.name}</span>
-            <span className="flex items-center gap-1.5 text-xs text-muted-foreground" title={connectionText(state)}>
-              <ConnectionDot state={state} />
-              <span className="truncate">{state.error ?? state.host}</span>
-            </span>
-          </span>
-          <Icon name="Settings" className="size-4 shrink-0 text-muted-foreground" />
-        </button>
+        <ServerHeader state={state} />
         {waiting.length > 0 && <Group title="Needs you">{items(waiting)}</Group>}
-        {active.length > 0 && <Group title="Active">{items(active)}</Group>}
-        <Group
-          title="People"
-          action={state.canInvite && (
-            <button type="button" onClick={invite} className="cursor-pointer rounded px-1.5 py-0.5 hover:bg-state-hover hover:text-foreground">
-              Copy invite link
-            </button>
-          )}
-        >
+        <Group title="People">
           {state.people.map((p) => (
             <button
               key={p.pubkey}
@@ -897,25 +1034,35 @@ function BuzzPage({ subPath }: PluginNavPanelProps) {
           ))}
           {state.people.length === 0 && <p className="px-2 text-muted-foreground">Nobody else yet</p>}
         </Group>
+        {active.length > 0 && <Group title="Active">{items(active)}</Group>}
         {ended.length > 0 && (
           <section className="space-y-0.5 text-sm">
-            <button
-              type="button"
-              aria-expanded={showEnded}
-              onClick={() => setEndedOpen(!showEnded)}
-              className="flex min-h-6 w-full cursor-pointer items-center gap-1 rounded-md px-2 text-xs text-muted-foreground hover:bg-state-hover"
-            >
-              Ended ({ended.length})
-              <Icon name="ChevronRight" className={cn("size-3 transition-transform", showEnded && "rotate-90")} />
-            </button>
+            <div className="flex min-h-7 items-center gap-1">
+              <button
+                type="button"
+                aria-expanded={showEnded}
+                onClick={() => setEndedOpen(!showEnded)}
+                className="flex min-h-6 min-w-0 flex-1 cursor-pointer items-center gap-1 rounded-md px-2 text-xs text-muted-foreground hover:bg-state-hover"
+              >
+                Ended ({ended.length})
+                <Icon name="ChevronRight" className={cn("size-3 transition-transform", showEnded && "rotate-90")} />
+              </button>
+              {showEnded && (
+                <ConfirmButton
+                  icon="Trash2"
+                  label="Clear"
+                  confirm="Clear all?"
+                  action={() => rpc.call("clear", { ids: ended.map((c) => c.id) })}
+                  className="h-7 px-2 text-xs"
+                />
+              )}
+            </div>
             {showEnded && items(ended)}
           </section>
         )}
       </>
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        {subPath === SETTINGS_PATH ? (
-          <MySettings state={state} />
-        ) : person ? (
+        {person ? (
           <PersonSettings key={person.pubkey} person={person} state={state} />
         ) : selected ? (
           <>
@@ -988,8 +1135,8 @@ function ThreadSection({ threadId }: ExperimentalThreadContextCardProps) {
             <ThreadContextCardRow
               leading={<Avatar person={c.peer} state={state} className="size-4 text-[10px]" />}
               label={`${c.peer.name}: ${c.topic}`}
-              title={statusOf(c).text}
-              trailing={<StatusMark status={statusOf(c)} />}
+              title={statusOf(c, state).text}
+              trailing={<StatusMark status={statusOf(c, state)} />}
               onClick={() => panel.openTab({ tab: THREAD_TAB, target: { conversation: c.id, message: null } })}
             />
           </li>
@@ -1013,7 +1160,8 @@ function RunningConversations() {
         // The same look as bb's own lines above the composer.
         <section
           key={c.id}
-          className="overflow-hidden rounded-lg border border-border bg-surface-raised-solid text-xs text-muted-foreground"
+          {...(c.working ? { [WORKING]: "" } : {})}
+          className="relative overflow-hidden rounded-lg border border-border bg-surface-raised-solid text-xs text-muted-foreground"
         >
           <div className="flex items-center gap-0.5 p-1">
             <button
@@ -1024,10 +1172,10 @@ function RunningConversations() {
             >
               <Avatar person={c.peer} state={state} className="size-4 text-[10px]" />
               <span className="min-w-0 truncate text-foreground">{c.peer.name}: {c.topic}</span>
-              <StatusLine status={statusOf(c)} />
+              <StatusLine status={statusOf(c, state)} />
               <span className="ml-auto shrink-0">{c.messageCount} {c.messageCount === 1 ? "message" : "messages"}</span>
             </button>
-            <Controls conversation={c} className="h-6 rounded px-2" />
+            <Controls conversation={c} state={state} className="h-6 gap-1.5 rounded px-2" />
           </div>
         </section>
       ))}
@@ -1048,18 +1196,16 @@ function avatarImage(person: Person, state: BuzzState): string {
 }
 
 /**
- * The people a thread talks or talked to, between the provider's icon and the title in the sidebar.
- * They fade once all its conversations have ended.
+ * The people a thread is linked to right now, between the provider's icon and the title in the sidebar.
+ * No picture means that its agent cannot reach anyone: the conversation ended or its server is not active.
  * bb has no slot there, only a second line that makes the row taller, so a style sheet draws them.
  */
 function SidebarPeople({ state }: { state: BuzzState }) {
   const peers = new Map<string, Person>();
   const threads = new Map<string, Set<string>>();
-  const live = new Set<string>();
   for (const conversation of state.conversations) {
-    const { peer, threadId } = conversation;
-    if (!threadId) continue;
-    if (isLive(conversation)) live.add(threadId);
+    const { peer, threadId, host } = conversation;
+    if (!threadId || !isLive(conversation) || host !== state.host) continue;
     peers.set(peer.pubkey, peer);
     threads.set(threadId, (threads.get(threadId) ?? new Set()).add(peer.pubkey));
   }
@@ -1068,7 +1214,7 @@ function SidebarPeople({ state }: { state: BuzzState }) {
     const layers = [...people].map((pubkey, index) => `var(--buzz-${pubkey}) ${index * 20}px 0 / 16px 16px no-repeat`);
     return `[data-sidebar-thread-id="${threadId}"] + span .bb-thread-title::before {
       content: ""; flex: none; align-self: center; width: ${people.size * 20 - 4}px; height: 16px; margin-right: 8px;
-      background: ${layers.join(", ")};${live.has(threadId) ? "" : " opacity: 0.4; filter: grayscale(1);"}
+      background: ${layers.join(", ")};
     }`;
   });
   return <style>{`:root { ${images.join(" ")} }\n${rows.join("\n")}`}</style>;
@@ -1077,8 +1223,17 @@ function SidebarPeople({ state }: { state: BuzzState }) {
 const DELIVERY = "data-buzz-delivery";
 /** bb draws a delivery as the user's own bubble. Our lines replace it, on the other person's side. */
 const ROW = `[data-timeline-row-id]:has([${DELIVERY}])`;
-const DELIVERY_STYLE = `
+/** On the line above the composer: light runs across it while the agents exchange messages. */
+const WORKING = "data-buzz-working";
+const STYLE = `
   ${ROW} > [data-message-column] { display: none; }
+  @keyframes buzz-working { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
+  [${WORKING}]::after {
+    content: ""; position: absolute; inset: 0 auto 0 0; width: 40%; pointer-events: none;
+    background: linear-gradient(90deg, transparent, color-mix(in oklab, var(--foreground) 14%, transparent), transparent);
+    animation: buzz-working 2.2s ease-in-out infinite;
+  }
+  @media (prefers-reduced-motion: reduce) { [${WORKING}]::after { display: none; } }
 `;
 
 /** The beginning of a message, on the same side as in the side panel, which a click opens at that message. */
@@ -1090,34 +1245,29 @@ function MessageCard({ conversation, message, state }: {
   const panel = useAppPanel();
   const { peer } = conversation;
   const { mine, files } = message;
-  const names = mine ? ["My agent", peer.name] : [peer.name, "my agent"];
   return (
-    <button
-      type="button"
-      title="Read it in the side panel"
-      onClick={() => panel.openTab({ tab: THREAD_TAB, target: { conversation: conversation.id, message: message.id } })}
+    <div
       className={cn(
-        "group flex w-[85%] min-w-0 cursor-pointer flex-col gap-1 rounded-lg border px-3 py-2 text-left text-sm text-foreground hover:bg-state-hover",
+        "flex w-[85%] min-w-0 flex-col rounded-lg border px-3 py-2 text-sm text-foreground hover:bg-state-hover",
         mine ? "self-end border-transparent bg-state-active" : "self-start border-border",
       )}
     >
-      <span className="flex w-full min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
-        <Avatar person={mine ? state.me : peer} state={state} className="size-4 text-[10px]" />
-        <span className="truncate">{names[0]}</span>
-        <Icon name="ArrowRight" className="size-3 shrink-0" aria-label="to" />
-        <span className="truncate">{names[1]}</span>
-      </span>
-      <span className="line-clamp-3 wrap-anywhere">{plain(message.text)}</span>
-      <span className="flex w-full min-w-0 items-center gap-3 text-xs text-muted-foreground">
-        {files.length > 0 && (
-          <span className="flex min-w-0 items-center gap-1">
-            <Icon name="Paperclip" className="size-3 shrink-0" />
-            <span className="truncate">{files.join(", ")}</span>
-          </span>
-        )}
-        <span className="ml-auto shrink-0 underline-offset-4 group-hover:text-foreground group-hover:underline">Show more</span>
-      </span>
-    </button>
+      <button
+        type="button"
+        title="Read it in the side panel"
+        onClick={() => panel.openTab({ tab: THREAD_TAB, target: { conversation: conversation.id, message: message.id } })}
+        className="group flex min-w-0 cursor-pointer flex-col gap-1 text-left"
+      >
+        <span className="flex w-full min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+          <Route mine={mine} peer={peer} state={state} />
+        </span>
+        <span className="line-clamp-2 wrap-anywhere">{plain(message.text)}</span>
+        <span className="self-end text-xs text-muted-foreground underline-offset-4 group-hover:text-foreground group-hover:underline">
+          Show more
+        </span>
+      </button>
+      <Files files={files} state={state} />
+    </div>
   );
 }
 
@@ -1188,26 +1338,16 @@ function Background() {
 
 function useAttentionBadge() {
   const { state } = useBuzz();
-  const count = state?.conversations.filter((c) => statusOf(c).needsMe).length ?? 0;
+  const count = state?.conversations.filter((c) => statusOf(c, state).needsMe).length ?? 0;
   return count > 0 ? { count, label: `${count} waiting for your answer` } : null;
-}
-
-/** The plugin's own settings hold only the key; the rest is on the Buzz page. */
-function SettingsLink() {
-  const navigate = useBbNavigate();
-  return (
-    <Button size="sm" variant="outline" onClick={() => navigate.toPluginPanel("buzz", { subPath: SETTINGS_PATH })}>
-      Open Buzz settings
-    </Button>
-  );
 }
 
 export default definePluginApp((app) => {
   app.contentScripts.register({
-    id: "deliveries",
+    id: "style",
     mount() {
       const style = document.createElement("style");
-      style.textContent = DELIVERY_STYLE;
+      style.textContent = STYLE;
       document.head.append(style);
       return () => style.remove();
     },
@@ -1223,10 +1363,16 @@ export default definePluginApp((app) => {
     experimental_useBadge: useAttentionBadge,
   });
   app.slots.settingsSection({
-    id: "buzz",
-    title: "Name, picture, server and people",
-    description: "They are on the Buzz page.",
-    component: SettingsLink,
+    id: "profile",
+    title: "You",
+    description: "What others see, on every server. Changes save automatically.",
+    component: MyProfile,
+  });
+  app.slots.settingsSection({
+    id: "servers",
+    title: "Servers",
+    description: "Buzz is connected to one at a time. Conversations on the others wait until you switch back.",
+    component: Servers,
   });
   app.slots.experimental_tab({
     ...THREAD_TAB,

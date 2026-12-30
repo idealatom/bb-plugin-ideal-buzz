@@ -21,6 +21,7 @@ async function person(name: string, secretKey: string) {
     pluginId: "ideal-buzz",
     settings: { secretKey },
     sdk: {
+      system: { config: async () => ({ primaryHostId: "here" }) },
       threads: {
         events: { list: async () => [{ seq: 7, scope: { kind: "turn", turnId: "t1" } }] },
         get: async ({ threadId }: any) => makeThreadResponse({ id: threadId, projectId: "proj", environmentId: "env" }),
@@ -55,8 +56,7 @@ async function person(name: string, secretKey: string) {
     await service.done;
     await harness.lifecycle.dispose();
   };
-  const download = (id: string) => harness.behavior.fetchHttp("GET", `/file?message=${id}&index=0`);
-  return { rpc, tool, answer, spawned, sent, stopped, online, close, download };
+  return { rpc, tool, answer, spawned, sent, stopped, online, close };
 }
 const eventually = (check: () => void | Promise<void>) => vi.waitFor(check, { timeout: 15_000, interval: 50 });
 
@@ -107,7 +107,7 @@ describe.skipIf(!host || !adminKey)("people over a real relay", () => {
     const { id } = await invited("SEO audit");
     expect(started.text).toContain(id);
     expect(await alice.rpc("threadMessages", { threadId: "audit" })).toMatchObject([
-      { conversationId: id, mine: true, type: "start", files: ["spec.md"], turnId: "t1", afterSeq: 7 },
+      { conversationId: id, mine: true, type: "start", files: [{ name: "spec.md" }], turnId: "t1", afterSeq: 7 },
     ]);
     expect(peter.spawned).toHaveLength(0);
     const { threadId } = await peter.rpc("accept", { id, projectId: "p2", rules: "Ask before editing" });
@@ -173,8 +173,8 @@ describe.skipIf(!host || !adminKey)("people over a real relay", () => {
       conversation: id, message: "Found", files: [report],
     })).toMatchObject({ isError: false });
     expect(await peter.rpc("threadMessages", { threadId })).toMatchObject([
-      { conversationId: id, mine: false, type: "start", files: ["orders.tsv"] },
-      { conversationId: id, mine: true, type: "say", files: ["отчёт.txt"] },
+      { conversationId: id, mine: false, type: "start", files: [{ name: "orders.tsv" }] },
+      { conversationId: id, mine: true, type: "say", files: [{ name: "отчёт.txt" }] },
     ]);
     await eventually(() => expect(alice.sent.at(-1)?.threadId).toBe("lookup"));
     expect(alice.spawned).toHaveLength(before);
@@ -184,11 +184,13 @@ describe.skipIf(!host || !adminKey)("people over a real relay", () => {
     const { messages } = await alice.rpc("messages", { id });
     expect(messages).toMatchObject([
       { type: "start" },
-      { type: "say", files: [{ name: "отчёт.txt", downloadable: true }] },
+      { type: "say", files: [{ name: "отчёт.txt" }] },
     ]);
-    const download = await alice.download(messages[1].id);
-    expect(download.status).toBe(200);
-    expect(await download.text()).toBe(row);
+    expect(readFileSync(messages[1].files[0].path, "utf8")).toBe(row);
+    // The sender keeps what was sent, whatever happens to the original.
+    writeFileSync(report, "changed since");
+    const sent = await peter.rpc("messages", { id });
+    expect(readFileSync(sent.messages[1].files[0].path, "utf8")).toBe(row);
     await peter.rpc("stop", { id });
   });
 

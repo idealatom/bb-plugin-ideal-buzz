@@ -24,6 +24,8 @@ export type Member = z.infer<typeof member>;
 
 const conversation = z.object({
   id: z.string(),
+  /** The server it runs on. It goes on only while that one is active. */
+  host: z.string().nullable(),
   peer: person,
   topic: z.string(),
   /** What this side's agent is told about the other person's requests. */
@@ -31,8 +33,12 @@ const conversation = z.object({
   /** Who opened it: this bb ("out") or the other person ("in"). */
   direction: z.enum(["out", "in"]),
   status: z.enum(["invited", "open", "paused", "closed"]),
+  /** Cleared from the list of ended ones. Its thread still shows it. */
+  hidden: z.boolean(),
   /** The local working thread. Incoming invitations have none before acceptance. */
   threadId: z.string().nullable(),
+  /** Whose agent is working on the next message, if one is. */
+  working: z.enum(["mine", "theirs"]).nullable(),
   messageCount: z.number(),
   /** The latest message, shortened. */
   last: z.object({ mine: z.boolean(), text: z.string() }).nullable(),
@@ -40,14 +46,16 @@ const conversation = z.object({
 });
 export type Conversation = z.infer<typeof conversation>;
 
+/** `path` is the copy on bb's machine; none until it is downloaded. */
+const file = z.object({ name: z.string(), size: z.number(), path: z.string().nullable() });
+export type SharedFile = z.infer<typeof file>;
+
 const message = z.object({
   id: z.string(),
   mine: z.boolean(),
   type: z.enum(["start", "say", "stop"]),
   text: z.string(),
-  files: z.array(
-    z.object({ name: z.string(), size: z.number(), downloadable: z.boolean() }),
-  ),
+  files: z.array(file),
   createdAt: z.number(),
 });
 export type Message = z.infer<typeof message>;
@@ -59,7 +67,7 @@ const threadMessage = z.object({
   mine: z.boolean(),
   type: message.shape.type,
   text: z.string(),
-  files: z.array(z.string()),
+  files: z.array(file),
   /** Where this side's agent sent it from. */
   turnId: z.string().nullable(),
   afterSeq: z.number().nullable(),
@@ -67,9 +75,16 @@ const threadMessage = z.object({
 export type ThreadMessage = z.infer<typeof threadMessage>;
 
 const id = z.object({ id: z.string() }).strict();
+const host = z.object({ host: z.string() }).strict();
+const myName = z.string().trim().min(1).max(60);
 const ok = z.object({ ok: z.literal(true) });
 
 const state = z.object({
+  /** bb's own machine, where the shared files are. */
+  machine: z.string().nullable(),
+  /** The joined servers. */
+  servers: z.array(z.string()),
+  /** The active server: the only one that is connected. */
   host: z.string().nullable(),
   connection: z.enum(["offline", "connecting", "online"]),
   error: z.string().nullable(),
@@ -93,14 +108,17 @@ export const rpcContract = {
   },
   join: {
     input: z
-      .object({ invite: z.string().trim().min(1), name: z.string().trim().min(1).max(60) })
+      .object({ invite: z.string().trim().min(1), name: myName.optional() })
       .strict(),
     output: ok,
   },
-  leave: { input: z.null(), output: ok },
+  /** Makes a joined server the active one. */
+  activate: { input: host, output: ok },
+  leave: { input: host, output: ok },
+  /** The same on every server. */
   setProfile: {
     input: z
-      .object({ name: z.string().trim().min(1).max(60), picture: z.string().nullable() })
+      .object({ name: myName, picture: z.string().nullable() })
       .partial()
       .strict(),
     output: ok,
@@ -117,4 +135,6 @@ export const rpcContract = {
   setRules: { input: z.object({ id: z.string(), rules }).strict(), output: ok },
   stop: { input: id, output: ok },
   resume: { input: id, output: ok },
+  /** Takes ended conversations off the list. */
+  clear: { input: z.object({ ids: z.array(z.string()) }).strict(), output: ok },
 } satisfies PluginRpcContract;

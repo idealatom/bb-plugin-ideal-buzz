@@ -1,12 +1,13 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
-import type { Incoming, MessageType, RemoteFile } from "./buzz.js";
-import type { Terms, ThreadMessage } from "./contract.js";
+import type { Incoming, MessageType, Profile, RemoteFile } from "./buzz.js";
+import type { SharedFile, Terms, ThreadMessage } from "./contract.js";
 import { DEFAULT_RULES } from "./prompts.js";
 
 type Database = ReturnType<BbPluginApi["storage"]["database"]>;
 
 export type ConversationRow = {
   id: string;
+  host: string | null;
   peer: string;
   topic: string;
   direction: "out" | "in";
@@ -17,9 +18,12 @@ export type ConversationRow = {
   /** Messages this bb's agent sent since its owner last let it go on. */
   sent: number;
   created_at: number;
+  /** Cleared from the list. The row stays, or the server would bring an old invitation back. */
+  hidden: 0 | 1;
 };
 const DEFAULT_TERMS: Terms = { projectId: null, autoAccept: false, rules: DEFAULT_RULES, messageLimit: 10 };
 export type StoredFile = RemoteFile & { path?: string };
+export const shared = ({ name, size, path }: StoredFile): SharedFile => ({ name, size, path: path ?? null });
 export type MessageRow = {
   id: string;
   conversation_id: string;
@@ -58,6 +62,10 @@ const MIGRATIONS = [
   `CREATE TABLE people (
     pubkey TEXT PRIMARY KEY, project_id TEXT, rules TEXT, auto_accept INTEGER NOT NULL)`,
   `ALTER TABLE people ADD COLUMN message_limit INTEGER`,
+  `ALTER TABLE conversations ADD COLUMN host TEXT`,
+  `CREATE TABLE profiles (
+    host TEXT NOT NULL, pubkey TEXT NOT NULL, name TEXT NOT NULL, picture TEXT, PRIMARY KEY (host, pubkey))`,
+  `ALTER TABLE conversations ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0`,
 ];
 
 export class Store {
@@ -66,6 +74,32 @@ export class Store {
   constructor(storage: BbPluginApi["storage"]) {
     this.#db = storage.database();
     storage.migrate(this.#db, MIGRATIONS);
+  }
+
+  /** Conversations from before there could be several servers belong to the one in use then. */
+  adoptConversations(host: string): void {
+    this.#db.prepare("UPDATE conversations SET host = ? WHERE host IS NULL").run(host);
+  }
+
+  /** Profiles are kept, so that people have names while their server is not connected. */
+  profile(host: string | null, pubkey: string): Profile | undefined {
+    return this.#db.prepare("SELECT name, picture FROM profiles WHERE host = ? AND pubkey = ?").get(host, pubkey) as
+      | Profile
+      | undefined;
+  }
+
+  setProfile(host: string, pubkey: string, { name, picture }: Profile): void {
+    this.#db
+      .prepare("INSERT OR REPLACE INTO profiles (host, pubkey, name, picture) VALUES (?, ?, ?, ?)")
+      .run(host, pubkey, name, picture);
+  }
+
+  /** Other people's pictures by pubkey. Where someone has several, the active server's counts. */
+  pictures(host: string | null, me: string): Record<string, string> {
+    const rows = this.#db.prepare("SELECT pubkey, picture FROM profiles WHERE pubkey != ? ORDER BY host IS ?").all(me, host) as
+      { pubkey: string; picture: string | null }[];
+    const latest = new Map(rows.map(({ pubkey, picture }) => [pubkey, picture]));
+    return Object.fromEntries([...latest].flatMap(([pubkey, picture]) => (picture ? [[pubkey, picture]] : [])));
   }
 
   terms(pubkey: string): Terms {
@@ -109,11 +143,11 @@ export class Store {
     ).get(threadId, peer) as ConversationRow | undefined;
   }
 
-  addConversation(row: ConversationRow): void {
+  addConversation(row: Omit<ConversationRow, "hidden">): void {
     this.#db
       .prepare(
-        `INSERT INTO conversations (id, peer, topic, direction, status, rules, notes, work_thread_id, plain_since, sent, created_at)
-         VALUES (@id, @peer, @topic, @direction, @status, @rules, '', @work_thread_id, @plain_since, @sent, @created_at)`,
+        `INSERT INTO conversations (id, host, peer, topic, direction, status, rules, notes, work_thread_id, plain_since, sent, created_at)
+         VALUES (@id, @host, @peer, @topic, @direction, @status, @rules, '', @work_thread_id, @plain_since, @sent, @created_at)`,
       )
       .run(row);
   }
@@ -150,7 +184,7 @@ export class Store {
     return rows.map(({ author, files, ...row }) => ({
       ...row,
       mine: author === me,
-      files: (JSON.parse(files) as StoredFile[]).map((file) => file.name),
+      files: (JSON.parse(files) as StoredFile[]).map(shared),
     }));
   }
 
@@ -166,6 +200,17 @@ export class Store {
       | (Omit<MessageRow, "files"> & { files: string })
       | undefined;
     return row && { ...row, files: JSON.parse(row.files) };
+  }
+
+  /** Handled messages from a server whose files have no local copy yet. */
+  withoutFiles(host: string): MessageRow[] {
+    const rows = this.#db.prepare(
+      `SELECT m.* FROM messages m JOIN conversations c ON c.id = m.conversation_id
+       WHERE c.host = ? AND m.handled = 1 AND m.files != '[]'`,
+    ).all(host) as (Omit<MessageRow, "files"> & { files: string })[];
+    return rows
+      .map((row) => ({ ...row, files: JSON.parse(row.files) as StoredFile[] }))
+      .filter((row) => row.files.some((file) => !file.path));
   }
 
   setFiles(messageId: string, files: StoredFile[]): void {

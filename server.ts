@@ -2,19 +2,19 @@ import { randomBytes } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { basename, isAbsolute, join } from "node:path";
 import { userInfo } from "node:os";
-import { Readable } from "node:stream";
-import { createReadStream } from "node:fs";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
-import { BuzzClient, parseInvite, parsePicture, type Incoming, type Member, type Profile } from "./buzz.js";
+import { BuzzClient, parseInvite, parsePicture, type Incoming, type Member, type Profile, type RemoteFile } from "./buzz.js";
 import { rpcContract, type Conversation } from "./contract.js";
 import { REPORTING, conversationPrompt, heading, type PromptMessage } from "./prompts.js";
-import { Store, type ConversationRow, type MessageRow } from "./store.js";
+import { Store, shared, type ConversationRow, type MessageRow, type StoredFile } from "./store.js";
 
 export { rpcContract };
 
 const MAX_TEXT = 40_000;
 const RETRY_MS = [1_000, 3_000, 10_000, 30_000];
+/** After that long without an answer the other agent is no longer assumed to be working on it. */
+const ANSWER_MS = 5 * 60_000;
 
 const text = (value: string) => ({ content: [{ type: "text" as const, text: value }] });
 const failure = (error: unknown) => ({
@@ -35,7 +35,10 @@ export default async function plugin(bb: BbPluginApi) {
     await settings.experimental_set({ secretKey: randomBytes(32).toString("hex") });
 
   const store = new Store(bb.storage);
-  const profiles = new Map<string, Profile>();
+  // One server is active: connected and shown. The others keep their conversations until it is their turn.
+  let host = (await bb.storage.kv.get<string>("host")) ?? null;
+  let servers = (await bb.storage.kv.get<string[]>("servers")) ?? (host ? [host] : []);
+  if (host) store.adoptConversations(host);
   let members: Member[] = [];
   let client: BuzzClient | null = null;
   let connection: "offline" | "connecting" | "online" = "offline";
@@ -45,18 +48,29 @@ export default async function plugin(bb: BbPluginApi) {
   let onSignIn: ((error: Error | null) => void) | null = null;
 
   const changed = () => bb.rpc.experimental_invalidate(["buzz"]);
-  const nameOf = (pubkey: string) => profiles.get(pubkey)?.name ?? `${pubkey.slice(0, 8)}…`;
+  const nameOf = (pubkey: string, on = host) => store.profile(on, pubkey)?.name ?? `${pubkey.slice(0, 8)}…`;
   const online = () => {
     if (!client || connection !== "online") throw new Error("Buzz is not connected right now");
     return client;
   };
-  /** The relay keeps the profile, so it is the same in every bb with this identity. */
-  const myProfile = (): Profile => profiles.get(me) ?? { name: userInfo().username, picture: null };
-  async function publishProfile(change: Partial<Profile>): Promise<void> {
-    const next = { ...myProfile(), ...change };
-    await online().publishProfile(next);
-    profiles.set(me, next);
+  /** The connection to the server a conversation runs on. */
+  const connectionOf = (row: ConversationRow) => {
+    if (row.host !== host)
+      throw new Error(`This conversation runs on ${row.host}, and Buzz is connected to ${host ?? "no server"}. Your user can switch the server in Buzz.`);
+    return online();
+  };
+  /** The user's name and picture, the same on every server. The first one joined may know them already. */
+  let mine = (await bb.storage.kv.get<Profile>("profile")) ?? null;
+  const myProfile = (): Profile => mine ?? { name: userInfo().username, picture: null };
+  async function saveProfile(profile: Profile): Promise<void> {
+    await bb.storage.kv.set("profile", profile);
+    mine = profile;
     changed();
+  }
+  async function changeProfile(change: Partial<Profile>): Promise<void> {
+    await saveProfile({ ...myProfile(), ...change });
+    // Without a connection it goes out with the next one.
+    if (connection === "online") await online().publishProfile(myProfile());
   }
   const existing = (id: string) => {
     const row = store.conversation(id);
@@ -67,15 +81,27 @@ export default async function plugin(bb: BbPluginApi) {
     client?.close();
     wake();
   };
-  /** Connects to the stored host now. Rejects if that does not work out. */
-  const signIn = () =>
+  /** Remembers the servers and connects to the active one. */
+  async function setServers(next: string[], active: string | null): Promise<void> {
+    await bb.storage.kv.set("servers", next);
+    if (active) await bb.storage.kv.set("host", active);
+    else await bb.storage.kv.delete("host");
+    servers = next;
+    host = active;
+    members = [];
+    connection = "offline";
+    connectionError = null;
+    reconnect();
+    changed();
+  }
+  /** Settles once the active server answers, or once it turns out that it does not. */
+  const signedIn = () =>
     new Promise<void>((resolve, reject) => {
       onSignIn = (error) => {
         onSignIn = null;
         if (error) reject(error);
         else resolve();
       };
-      reconnect();
     });
   settings.onChange((next, previous) => {
     if (next.secretKey !== previous.secretKey) reconnect();
@@ -98,30 +124,37 @@ export default async function plugin(bb: BbPluginApi) {
     }
   }
 
-  /** Saves attached files where the agent can open them and returns lines that name them. */
-  async function fetchFiles(row: MessageRow): Promise<string[]> {
-    if (!row.files.length) return [];
-    const directory = join(await bb.storage.experimental_directory(), row.conversation_id);
+  /** Saves a file where the user and the agent can open it. */
+  async function keep(id: string, file: RemoteFile, data: Uint8Array): Promise<StoredFile> {
+    // A folder of its own keeps the name as it was, also next to another file with that name.
+    const directory = join(await bb.storage.experimental_directory(), id, file.sha256.slice(0, 8));
     await mkdir(directory, { recursive: true });
+    const path = join(directory, file.name);
+    await writeFile(path, data);
+    return { ...file, path };
+  }
+
+  /** Downloads the files that have no local copy and returns lines that name them all. */
+  async function fetchFiles(row: ConversationRow, message: MessageRow): Promise<string[]> {
+    if (!message.files.length) return [];
     const lines: string[] = [];
-    const files = [...row.files];
+    const files = [...message.files];
     for (const [index, file] of files.entries()) {
       try {
-        const path = join(directory, `${file.sha256.slice(0, 8)}-${file.name}`);
-        await writeFile(path, await online().download(file));
-        files[index] = { ...file, path };
-        lines.push(path);
+        const kept = file.path ? file : await keep(row.id, file, await connectionOf(row).download(file));
+        files[index] = kept;
+        lines.push(kept.path!);
       } catch (error) {
         lines.push(`${file.name} (not downloaded: ${(error as Error).message})`);
       }
     }
-    store.setFiles(row.id, files);
+    store.setFiles(message.id, files);
     return lines;
   }
 
   async function incomingInput(row: ConversationRow, batch: MessageRow[]) {
     const messages: PromptMessage[] = [];
-    for (const m of batch) messages.push({ type: m.type, text: m.text, files: await fetchFiles(m) });
+    for (const m of batch) messages.push({ type: m.type, text: m.text, files: await fetchFiles(row, m) });
     const peer = nameOf(row.peer);
     const part = (text: string) => ({ type: "text" as const, text, mentions: [] });
     return [
@@ -145,6 +178,7 @@ export default async function plugin(bb: BbPluginApi) {
     });
     store.markHandled(fresh.map((m) => m.id));
     if (ended) store.update(id, { status: "closed" });
+    setWorking(id, ended ? null : "mine");
   }
 
   const queues = new Map<string, Promise<unknown>>();
@@ -167,8 +201,19 @@ export default async function plugin(bb: BbPluginApi) {
 
   // ---- Whose move it is ----
 
+  // Which side's agent is working on the next message, by conversation.
+  const working = new Map<string, { side: "mine" | "theirs"; timer?: ReturnType<typeof setTimeout> }>();
+  function setWorking(id: string, side: "mine" | "theirs" | null): void {
+    clearTimeout(working.get(id)?.timer);
+    if (!side) working.delete(id);
+    else working.set(id, { side, timer: side === "theirs" ? setTimeout(() => setWorking(id, null), ANSWER_MS) : undefined });
+    changed();
+  }
+  bb.onDispose(() => working.forEach(({ timer }) => clearTimeout(timer)));
+
   // bb marks a thread unread after every turn. While the agents talk and the next move is the other
-  // person's, that would call the user for nothing. Unread results from before the turn stay unread.
+  // person's, that would call the user for nothing. Unread results from before the turn stay unread,
+  // and so does the answer to anything the user wrote.
   const waitsForPeer = new Set<string>();
   const readBefore = new Set<string>();
   bb.events.on("thread.active", ({ thread }) => {
@@ -177,15 +222,31 @@ export default async function plugin(bb: BbPluginApi) {
     else readBefore.delete(thread.id);
   });
   bb.events.on("thread.idle", async ({ thread }) => {
+    for (const [id, { side }] of working)
+      if (side === "mine" && store.conversation(id)?.work_thread_id === thread.id) setWorking(id, null);
     const wasRead = readBefore.delete(thread.id);
-    if (waitsForPeer.delete(thread.id) && wasRead) await bb.sdk.threads.markRead({ threadId: thread.id });
+    if (waitsForPeer.delete(thread.id) && wasRead && (await onlyBuzzAsked(thread.id)))
+      await bb.sdk.threads.markRead({ threadId: thread.id });
   });
+  /** Whether every message of the turn that just ended came from this plugin. */
+  async function onlyBuzzAsked(threadId: string): Promise<boolean> {
+    const events = await bb.sdk.threads.events.list({
+      threadId, order: "desc", types: ["client/turn/requested", "turn/completed"],
+    });
+    const isEnd = (event: { type: string }) => event.type === "turn/completed";
+    // The next turn may have been requested already.
+    const turn = events.slice(events.findIndex(isEnd) + 1);
+    const before = turn.findIndex(isEnd);
+    return turn
+      .slice(0, before < 0 ? undefined : before)
+      .every((event) => event.type === "client/turn/requested" && event.data.originPluginId === bb.pluginId);
+  }
 
   /** Accepts an invitation. The caller holds the conversation's queue. */
   async function openThread(id: string, projectId: string, rules: string): Promise<string> {
     const row = existing(id);
     if (row.status !== "invited") throw new Error("This invitation is no longer pending.");
-    online();
+    connectionOf(row);
     const incoming = store.messages(id).filter((m) => m.author === row.peer);
     const thread = await bb.sdk.threads.spawn({
       projectId,
@@ -199,6 +260,7 @@ export default async function plugin(bb: BbPluginApi) {
       plain_since: Math.floor(Date.now() / 1000) * 1000,
     });
     store.markHandled(incoming.map((m) => m.id));
+    setWorking(id, "mine");
     return thread.id;
   }
 
@@ -220,7 +282,18 @@ export default async function plugin(bb: BbPluginApi) {
 
   // ---- Receiving ----
 
-  async function receive(channel: string, messages: Incoming[]): Promise<void> {
+  /** Tells the other person that the conversation is over. */
+  async function sendStop(row: ConversationRow): Promise<void> {
+    const text = row.status === "invited" ? "Declined." : "Disconnected by the user.";
+    store.addMessage(row.id, await connectionOf(row).post(row.id, { type: "stop", text }), true);
+  }
+  function close(id: string): void {
+    setWorking(id, null);
+    store.markHandled(store.messages(id, true).map((m) => m.id));
+    store.update(id, { status: "closed" });
+  }
+
+  async function receive(from: string, channel: string, messages: Incoming[]): Promise<void> {
     if (!/^[A-Za-z0-9_-]{1,128}$/.test(channel)) throw new Error("Invalid Buzz conversation ID");
     const isNew = !store.conversation(channel);
     if (isNew) {
@@ -230,6 +303,7 @@ export default async function plugin(bb: BbPluginApi) {
       const topic = (start.topic ?? "Conversation").slice(0, 200);
       store.addConversation({
         id: channel,
+        host: from,
         peer: start.author,
         topic,
         direction: "in",
@@ -243,7 +317,7 @@ export default async function plugin(bb: BbPluginApi) {
     }
     for (const message of messages) {
       const row = existing(channel);
-      if (row.status === "closed") break;
+      if (row.status === "closed" || row.host !== from) break;
       if (message.author !== row.peer && message.author !== me) continue;
       // The relay replays history. Only accept ordinary chat from the linked peer since consent.
       if (message.plain && (
@@ -263,18 +337,18 @@ export default async function plugin(bb: BbPluginApi) {
   }
 
   let watched = new Set<string>();
-  function watch(active: BuzzClient, channels: string[]): void {
+  function watch(from: string, active: BuzzClient, channels: string[]): void {
     const added = channels.filter((channel) => !watched.has(channel));
     if (added.length === 0) return;
     for (const channel of added) watched.add(channel);
     active.watchMessages([...watched], (channel, messages) => {
-      void inOrder(channel, () => receive(channel, messages)).catch(report);
+      void inOrder(channel, () => receive(from, channel, messages)).catch(report);
     });
   }
 
-  async function session(host: string, signal: AbortSignal): Promise<string> {
+  async function session(to: string, signal: AbortSignal): Promise<string> {
     const { secretKey } = await settings.get();
-    const active = new BuzzClient(host, secretKey!);
+    const active = new BuzzClient(to, secretKey!);
     me = active.pubkey;
     client = active;
     connection = "connecting";
@@ -282,10 +356,15 @@ export default async function plugin(bb: BbPluginApi) {
     try {
       const { closed } = await active.connect(signal);
       const profilesLoaded = active.watchProfiles((pubkey, profile) => {
-        profiles.set(pubkey, profile);
+        store.setProfile(to, pubkey, profile);
         changed();
       });
       await Promise.race([profilesLoaded, closed]);
+      if (to !== host) return await closed;
+      const known = store.profile(to, me);
+      if (!mine) {
+        if (known) await saveProfile(known);
+      } else if (known?.name !== mine.name || known.picture !== mine.picture) await active.publishProfile(mine);
       connection = "online";
       connectionError = null;
       onSignIn?.(null);
@@ -296,12 +375,14 @@ export default async function plugin(bb: BbPluginApi) {
       watched = new Set();
       // The relay knows which conversations exist there; ones from another relay would be refused.
       active.watchInvitations((channels) =>
-        watch(active, channels.filter((channel) => store.conversation(channel)?.status !== "closed")),
+        watch(to, active, channels.filter((channel) => store.conversation(channel)?.status !== "closed")),
       );
       for (const row of store.conversations()) {
-        if (row.status === "open" || row.status === "paused")
+        if (row.host === to && (row.status === "open" || row.status === "paused"))
           void inOrder(row.id, () => deliver(row.id)).catch(report);
       }
+      for (const message of store.withoutFiles(to))
+        void inOrder(message.conversation_id, () => fetchFiles(existing(message.conversation_id), message)).catch(report);
       changed();
       return await closed;
     } finally {
@@ -313,21 +394,25 @@ export default async function plugin(bb: BbPluginApi) {
     async start(signal) {
       let failures = 0;
       while (!signal.aborted) {
-        const host = await bb.storage.kv.get<string>("host");
+        const to = host;
         const pause = new Promise<void>((resolve) => {
           wake = resolve;
           signal.addEventListener("abort", () => resolve(), { once: true });
         });
-        if (!host) {
+        if (!to) {
           await pause;
           continue;
         }
         try {
-          connectionError = await session(host, signal);
+          const reason = await session(to, signal);
+          if (to === host) connectionError = reason;
           failures = 0;
         } catch (error) {
-          connectionError = (error as Error).message;
-          onSignIn?.(error as Error);
+          // Another server may have become active meanwhile.
+          if (to === host) {
+            connectionError = (error as Error).message;
+            onSignIn?.(error as Error);
+          }
         }
         connection = "offline";
         changed();
@@ -349,13 +434,16 @@ export default async function plugin(bb: BbPluginApi) {
   );
 
   async function uploadAll(active: BuzzClient, paths: string[]) {
-    const attached = [];
+    const uploads = [];
     for (const path of paths) {
       if (!isAbsolute(path)) throw new Error(`Give an absolute path, not ${path}`);
-      attached.push(await active.upload(basename(path), new Uint8Array(await readFile(path))));
+      const data = new Uint8Array(await readFile(path));
+      uploads.push({ file: await active.upload(basename(path), data), data });
     }
-    return attached;
+    return uploads;
   }
+  const keepAll = (id: string, uploads: Awaited<ReturnType<typeof uploadAll>>) =>
+    Promise.all(uploads.map(({ file, data }) => keep(id, file, data)));
 
   async function prepareSend(threadId: string) {
     const interactions = await bb.sdk.threads.interactions.list({ threadId });
@@ -395,11 +483,13 @@ export default async function plugin(bb: BbPluginApi) {
           throw new Error(`Already linked to ${nameOf(peer)} in conversation ${linked.id}. Nothing sent. ${action}`);
         }
         const active = online();
-        const attached = await uploadAll(active, paths);
+        const on = host!;
+        const uploads = await uploadAll(active, paths);
         const id = await active.createChannel(topic, peer);
+        const attached = await keepAll(id, uploads);
         const opening = await active.post(id, { type: "start", topic, text: message, files: attached });
         store.addConversation({
-          id, peer, topic,
+          id, host: on, peer, topic,
           direction: "out",
           status: "open",
           rules: store.terms(peer).rules,
@@ -408,8 +498,9 @@ export default async function plugin(bb: BbPluginApi) {
           sent: 0,
           created_at: Date.now(),
         });
-        store.addMessage(id, opening, true, anchor);
-        watch(active, [id]);
+        store.addMessage(id, { ...opening, files: attached }, true, anchor);
+        watch(on, active, [id]);
+        setWorking(id, waiting_for === "peer" ? "theirs" : null);
         if (waiting_for === "peer") waitsForPeer.add(threadId);
         else waitsForPeer.delete(threadId);
         return text(`Invited ${nameOf(peer)}. Conversation ${id}. Replies arrive here. Only buzz_send shares further messages and files. ${REPORTING}`);
@@ -433,14 +524,15 @@ export default async function plugin(bb: BbPluginApi) {
         if (row.work_thread_id !== threadId) throw new Error("This conversation belongs to another thread.");
         if (row.status !== "open") throw new Error(`This conversation is ${row.status}.`);
         const anchor = await prepareSend(threadId);
-        const active = online();
-        const attached = await uploadAll(active, paths);
+        const active = connectionOf(row);
+        const attached = await keepAll(id, await uploadAll(active, paths));
         const sent = await active.post(id, { type: "say", text: message, files: attached });
-        store.addMessage(id, sent, true, anchor);
+        store.addMessage(id, { ...sent, files: attached }, true, anchor);
         const count = row.sent + 1;
         const { messageLimit } = store.terms(row.peer);
         const paused = messageLimit > 0 && count >= messageLimit;
         store.update(id, { sent: count, status: paused ? "paused" : "open" });
+        setWorking(id, waiting_for === "peer" && !paused ? "theirs" : null);
         if (waiting_for === "peer" && !paused) waitsForPeer.add(threadId);
         else waitsForPeer.delete(threadId);
         return text(paused
@@ -456,12 +548,15 @@ export default async function plugin(bb: BbPluginApi) {
     const { count, last } = store.activity(row.id);
     return {
       id: row.id,
-      peer: { pubkey: row.peer, name: nameOf(row.peer) },
+      host: row.host,
+      peer: { pubkey: row.peer, name: nameOf(row.peer, row.host) },
       topic: row.topic,
       rules: row.rules,
       direction: row.direction,
       status: row.status,
+      hidden: row.hidden === 1,
       threadId: row.work_thread_id,
+      working: row.host === host ? (working.get(row.id)?.side ?? null) : null,
       messageCount: count,
       last: last && { mine: last.author === me, text: last.text },
       updatedAt: last?.created_at ?? row.created_at,
@@ -470,26 +565,27 @@ export default async function plugin(bb: BbPluginApi) {
 
   bb.rpc.register(rpcContract, {
     async state() {
+      const { name, picture } = myProfile();
       const role = members.find((m) => m.pubkey === me)?.role;
-      const host = (await bb.storage.kv.get<string>("host")) ?? null;
+      const { primaryHostId } = await bb.sdk.system.config();
       return {
+        machine: primaryHostId,
+        servers,
         host,
         connection,
         error: host && connectionError,
-        me: { pubkey: me, name: myProfile().name },
+        me: { pubkey: me, name },
         canInvite: role === "owner" || role === "admin",
         people: members
           .filter((m) => m.pubkey !== me)
           .map(({ pubkey }) => ({ pubkey, name: nameOf(pubkey), ...store.terms(pubkey) })),
         conversations: store.conversations().map(view),
-        pictures: Object.fromEntries(
-          [...profiles].flatMap(([pubkey, { picture }]) => (picture ? [[pubkey, picture]] : [])),
-        ),
+        pictures: { ...store.pictures(host, me), ...(picture && { [me]: picture }) },
       };
     },
     async setProfile(change) {
       if (change.picture && !parsePicture(change.picture)) throw new Error("This picture cannot be used");
-      await publishProfile(change);
+      await changeProfile(change);
       return { ok: true as const };
     },
     threadMessages({ threadId }) {
@@ -502,31 +598,41 @@ export default async function plugin(bb: BbPluginApi) {
           mine: m.author === me,
           type: m.type,
           text: m.text,
-          files: m.files.map((f) => ({ name: f.name, size: f.size, downloadable: f.path !== undefined })),
+          files: m.files.map(shared),
           createdAt: m.created_at,
         })),
       };
     },
     async join({ invite, name }) {
-      const { host, code } = parseInvite(invite);
+      const { host: joined, code } = parseInvite(invite);
       const { secretKey } = await settings.get();
-      if (code) await new BuzzClient(host, secretKey!).claimInvite(code);
-      await bb.storage.kv.set("host", host);
+      if (code) await new BuzzClient(joined, secretKey!).claimInvite(code);
+      const [others, before] = [servers, host];
+      const connected = signedIn();
       try {
-        await signIn();
+        await Promise.all([connected, setServers([...new Set([...others, joined])], joined)]);
       } catch (error) {
-        await bb.storage.kv.delete("host");
+        await setServers(others, before);
         throw error;
       }
-      await publishProfile({ name });
+      if (name) await changeProfile({ name });
       return { ok: true as const };
     },
-    async leave() {
-      await bb.storage.kv.delete("host");
-      members = [];
-      profiles.clear();
-      reconnect();
-      changed();
+    async activate({ host: next }) {
+      if (!servers.includes(next)) throw new Error("Join this server first.");
+      if (next !== host) await setServers(servers, next);
+      return { ok: true as const };
+    },
+    async leave({ host: left }) {
+      for (const { id, host, status } of store.conversations()) {
+        if (host !== left || status === "closed") continue;
+        await inOrder(id, async () => {
+          await sendStop(existing(id)).catch((error: Error) => bb.log.warn(`Left without telling the other person: ${error.message}`));
+          close(id);
+        });
+      }
+      const rest = servers.filter((server) => server !== left);
+      await setServers(rest, left === host ? (rest[0] ?? null) : host);
       return { ok: true as const };
     },
     async invite() {
@@ -554,36 +660,26 @@ export default async function plugin(bb: BbPluginApi) {
       return inOrder(id, async () => {
         const row = existing(id);
         if (row.status !== "closed") {
-          const sent = await online().post(id, {
-            type: "stop",
-            text: row.status === "invited" ? "Declined." : "Disconnected by the user.",
-          });
-          store.addMessage(id, sent, true);
-          store.markHandled(store.messages(id, true).map((m) => m.id));
-          store.update(id, { status: "closed" });
+          await sendStop(row);
+          close(id);
         }
         return { ok: true as const };
       });
     },
+    async clear({ ids }) {
+      for (const id of ids) if (existing(id).status === "closed") store.update(id, { hidden: 1 });
+      changed();
+      return { ok: true as const };
+    },
     async resume({ id }) {
       return inOrder(id, async () => {
-        if (existing(id).status !== "paused") throw new Error("This conversation is not paused.");
+        const row = existing(id);
+        if (row.status !== "paused") throw new Error("This conversation is not paused.");
+        connectionOf(row);
         store.update(id, { status: "open", sent: 0 });
         await deliver(id);
         return { ok: true as const };
       });
     },
-  });
-
-  bb.http.route("GET", "/file", (context) => {
-    const file = store.message(context.req.query("message") ?? "")?.files[Number(context.req.query("index"))];
-    if (!file?.path) return context.text("Not found", 404);
-    return new Response(Readable.toWeb(createReadStream(file.path)) as ReadableStream, {
-      headers: {
-        "content-type": "application/octet-stream",
-        "content-disposition": `attachment; filename*=UTF-8''${encodeURIComponent(file.name)}`,
-        "x-content-type-options": "nosniff",
-      },
-    });
   });
 }
