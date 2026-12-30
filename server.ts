@@ -140,7 +140,7 @@ export default async function plugin(bb: BbPluginApi) {
 
   /** A toast that leads to the conversation, and bb's system notification with its sound. A click on that opens the thread. */
   async function notify(id: string, title: string, body: string, threadId?: string): Promise<void> {
-    bb.realtime.publish("notice", { id, title, body });
+    bb.realtime.publish("notice", { id, title, body, status: existing(id).status });
     try {
       await bb.sdk.plugins.callRpc({
         pluginId: "push-notifications",
@@ -584,7 +584,7 @@ export default async function plugin(bb: BbPluginApi) {
   const files = z.array(z.string().min(1)).max(10).default([]).describe("Absolute paths of approved files");
 
   const waitingFor = z.enum(["peer", "user"]).describe(
-    'Who acts next. "user" if you end this turn with a question, a decision or a result for your user: their thread lights up. "peer" if they have nothing to do until the other side answers.',
+    'Who acts next. "user" if you end this turn with a question, a decision or a result for your user: their thread lights up. "peer" if they have nothing to do until the other side answers. The answer starts a new turn in this thread: finish what does not depend on it and end yours. Never sleep or poll for it.',
   );
 
   async function uploadAll(active: BuzzClient, paths: string[]) {
@@ -662,7 +662,7 @@ export default async function plugin(bb: BbPluginApi) {
           starting.delete(id);
         });
         setNextMove(threadId, waiting_for);
-        return text(`Invited ${nameOf(peer)}. Conversation ${id}. Replies arrive here. Only buzz_send shares further messages and files. ${REPORTING}`);
+        return text(`Invited ${nameOf(peer)}. Conversation ${id}. A reply starts a new turn here. Only buzz_send shares further messages and files. ${REPORTING}`);
       }).catch(failure);
     },
   });

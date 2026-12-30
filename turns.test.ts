@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { createFakePluginHost, makePluginAgentConfigurationContext, makeThreadResponse } from "@get-bb/plugin-sdk/testing";
 import { expect, it, onTestFinished, vi } from "vitest";
-import type { BuzzState, Message, Terms } from "./contract.js";
+import type { BuzzState, Conversation, Message, Terms } from "./contract.js";
 import { DEFAULT_RULES } from "./prompts.js";
 import plugin from "./server.js";
 
@@ -167,6 +167,8 @@ async function conversation(terms: Partial<Terms> = {}) {
     dispatched: (id: string) => behavior.emitThreadEvent("message.dispatched", { entry: { id } } as any),
     cancelled: (id: string) => behavior.emitThreadEvent("message.cancelled", { entry: { id } } as any),
     notifications: () => notified.mock.calls.map(([{ input }]) => input),
+    /** The status that each toast is about. It closes when the conversation leaves it. */
+    toasts: () => harness.realtimeSignals.flatMap(({ channel, payload }) => (channel === "notice" ? [(payload as Conversation).status] : [])),
     accept: () => behavior.callRpc("accept", { id, projectId: "p", rules: "Only review" }),
     stop: () => behavior.callRpc("stop", { id }),
     resume: () => behavior.callRpc("resume", { id }),
@@ -370,6 +372,7 @@ it("accepts a trusted person's new invitations in their project with their rules
     { title: "Peter started a conversation", body: "Topic", threadId: "work" },
     { title: "Rustam invites you to a conversation", body: "Topic" },
   ]));
+  expect(c.toasts().sort()).toEqual(["invited", "invited", "open"]);
 });
 
 it("leaves an invitation to the user when it cannot be accepted automatically", async () => {
@@ -724,6 +727,7 @@ it("does not wake the agent for an answer after the limit until the user continu
   expect(c.send).toHaveBeenCalledTimes(1);
   expect((await c.state()).status).toBe("paused");
   expect(c.notifications().slice(seen)).toEqual([{ title: "Continue with Peter?", body: "Topic. Your agent has sent 2 messages in a row.", threadId: "work" }]);
+  expect(c.toasts().at(-1)).toBe("paused");
   expect(c.markUnread).toHaveBeenCalledTimes(1);
 
   await c.share("The user asked for this one");

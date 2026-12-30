@@ -1441,14 +1441,25 @@ function BuzzMetadata({ message }: ExperimentalMessageMetadataProps) {
 function Background() {
   const { state } = useBuzz();
   const navigate = useBbNavigate();
+  const statuses = useRef(new Map<string, Conversation["status"]>());
+  const toastId = (id: string, status: Conversation["status"]) => `buzz:${id}:${status}`;
   useRealtime("notice", (payload) => {
-    const { id, title, body } = payload as { id: string; title: string; body: string };
+    const { id, title, body, status } = payload as { id: string; title: string; body: string; status: Conversation["status"] };
     toast.message(title, {
+      id: toastId(id, status),
       description: body,
       duration: 30_000,
       action: { label: "Open", onClick: () => navigate.toPluginPanel("buzz", { subPath: id }) },
     });
   });
+  // Once a conversation moves on, here or in another window, its toast has nothing left to ask.
+  useEffect(() => {
+    for (const { id, status } of state?.conversations ?? []) {
+      const before = statuses.current.get(id);
+      if (before && before !== status) toast.dismiss(toastId(id, before));
+      statuses.current.set(id, status);
+    }
+  }, [state]);
   return state && <SidebarPeople state={state} />;
 }
 
