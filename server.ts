@@ -487,19 +487,22 @@ export default async function plugin(bb: BbPluginApi) {
         const uploads = await uploadAll(active, paths);
         const id = await active.createChannel(topic, peer);
         const attached = await keepAll(id, uploads);
-        const opening = await active.post(id, { type: "start", topic, text: message, files: attached });
-        store.addConversation({
-          id, host: on, peer, topic,
-          direction: "out",
-          status: "open",
-          rules: store.terms(peer).rules,
-          work_thread_id: threadId,
-          plain_since: opening.createdAt,
-          sent: 0,
-          created_at: Date.now(),
+        // Watched first, so that the invitation coming back confirms it. A quick reply waits until it is stored.
+        await inOrder(id, async () => {
+          watch(on, active, [id]);
+          const opening = await active.post(id, { type: "start", topic, text: message, files: attached });
+          store.addConversation({
+            id, host: on, peer, topic,
+            direction: "out",
+            status: "open",
+            rules: store.terms(peer).rules,
+            work_thread_id: threadId,
+            plain_since: opening.createdAt,
+            sent: 0,
+            created_at: Date.now(),
+          });
+          store.addMessage(id, { ...opening, files: attached }, true, anchor);
         });
-        store.addMessage(id, { ...opening, files: attached }, true, anchor);
-        watch(on, active, [id]);
         setWorking(id, waiting_for === "peer" ? "theirs" : null);
         if (waiting_for === "peer") waitsForPeer.add(threadId);
         else waitsForPeer.delete(threadId);

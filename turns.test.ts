@@ -11,6 +11,9 @@ const relay = vi.hoisted(() => ({
   count: 0,
   posted: [] as { type: string; text: string; files?: unknown[] }[],
   postedTo: [] as string[],
+  watched: [] as string[],
+  /** Comes in while the invitation is still being sent, if its channel is watched by then. */
+  quickReply: null as unknown,
   /** Downloads fail. */
   lost: false,
   uploaded: [] as string[],
@@ -44,7 +47,8 @@ vi.mock("./buzz.js", async (original) => ({
     watchMembers(on: (members: { pubkey: string }[]) => void) { on([{ pubkey: "peter" }, { pubkey: "rustam" }]); }
     async createChannel() { return `out${++relay.count}`; }
     watchInvitations(on: (channels: string[]) => void) { on(["c1"]); }
-    watchMessages(_: string[], on: (channel: string, messages: unknown[]) => void) {
+    watchMessages(channels: string[], on: (channel: string, messages: unknown[]) => void) {
+      relay.watched = channels;
       relay.deliver = (messages) => on("c1", messages);
       relay.deliverTo = on;
       relay.deliver([{ ...incoming("peter", "start", "Hi"), id: "opening" }]);
@@ -58,10 +62,14 @@ vi.mock("./buzz.js", async (original) => ({
       relay.uploaded.push(name);
       return { name, size: 1, sha256: "0", url: "u" };
     }
-    async post(_: string, message: { type: string; text: string; files?: unknown[] }) {
+    async post(channel: string, message: { type: string; text: string; files?: unknown[] }) {
       if (!relay.online) throw new Error("offline");
       relay.posted.push(message);
       relay.postedTo.push(this.host);
+      if (relay.quickReply && relay.watched.includes(channel)) {
+        relay.deliverTo(channel, [relay.quickReply]);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
       return { ...incoming("me", message.type, message.text), files: message.files ?? [] };
     }
   },
@@ -70,6 +78,7 @@ vi.mock("./buzz.js", async (original) => ({
 async function conversation(terms: Partial<Terms> = {}) {
   relay.posted = [];
   relay.postedTo = [];
+  relay.quickReply = null;
   relay.uploaded = [];
   relay.online = true;
   relay.refused = "";
@@ -209,6 +218,13 @@ it("only uploads and sends once on simultaneous invitations to one person", asyn
   expect(duplicate).toMatchObject({ isError: true, content: [{ text: expect.stringContaining("buzz_send") }] });
   expect(relay.uploaded).toEqual(["turns.test.ts"]);
   expect(relay.posted).toMatchObject([{ type: "start" }]);
+});
+
+it("watches a new channel before inviting there and keeps a reply that comes at once", async () => {
+  const c = await conversation();
+  relay.quickReply = incoming("rustam", "say", "Quick reply");
+  await c.start("Rustam");
+  await vi.waitFor(() => expect(JSON.stringify(c.send.mock.calls)).toContain("Quick reply"));
 });
 
 it("offers the same two tools in ordinary working threads", async () => {

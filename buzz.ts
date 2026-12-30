@@ -90,7 +90,8 @@ export class BuzzClient {
   #key: Uint8Array;
   #host: string;
   #ws: WebSocket | null = null;
-  #acks = new Map<string, (ok: boolean, detail: string) => void>();
+  /** What became of a sent event; null when the relay never said. */
+  #acks = new Map<string, (ok: boolean | null, detail: string) => void>();
   #subs = new Map<string, { backlog: NostrEvent[] | null; on: (events: NostrEvent[]) => void; loaded: () => void }>();
   #messageSubs = 0;
 
@@ -124,7 +125,7 @@ export class BuzzClient {
       ws.on("close", () => {
         clearTimeout(silence);
         signal.removeEventListener("abort", abort);
-        for (const ack of this.#acks.values()) ack(false, lastError);
+        for (const ack of this.#acks.values()) ack(null, lastError);
         this.#acks.clear();
         resolve(lastError);
       });
@@ -164,6 +165,8 @@ export class BuzzClient {
   #receive(sub: string, event: NostrEvent): void {
     const entry = this.#subs.get(sub);
     if (!entry || !verifyEvent(event)) return;
+    // Our own message coming back proves that the relay has it, even if its answer got lost.
+    this.#acks.get(event.id)?.(true, "");
     if (entry.backlog) entry.backlog.push(event);
     else entry.on([event]);
   }
@@ -179,16 +182,21 @@ export class BuzzClient {
 
   #send(verb: "AUTH" | "EVENT", event: NostrEvent): Promise<string> {
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => settle(false, "Buzz did not answer in time"), TIMEOUT_MS);
-      const settle = (ok: boolean, detail: string) => {
+      const timer = setTimeout(() => {
+        settle(null, "Buzz did not answer in time");
+        this.#ws!.terminate();
+      }, TIMEOUT_MS);
+      const settle = (ok: boolean | null, detail: string) => {
         clearTimeout(timer);
         this.#acks.delete(event.id);
         if (ok) resolve(detail);
+        else if (ok === null && verb === "EVENT")
+          reject(new Error(`${detail}. This may have arrived all the same, so do not repeat it unchecked.`));
         else reject(new Error(detail));
       };
       this.#acks.set(event.id, settle);
       this.#ws!.send(JSON.stringify([verb, event]), (error) => {
-        if (error) settle(false, error.message);
+        if (error) settle(null, error.message);
       });
     });
   }
@@ -273,7 +281,8 @@ export class BuzzClient {
     channel: string,
     message: { type: MessageType; text: string; topic?: string; files?: RemoteFile[] },
   ): Promise<Incoming> {
-    const tags = [["h", channel], ["bb", message.type]];
+    // Without a nonce, the same text twice in one second is one event.
+    const tags = [["h", channel], ["bb", message.type], ["nonce", randomUUID()]];
     if (message.topic) tags.push(["bb-topic", message.topic]);
     for (const f of message.files ?? [])
       tags.push([
