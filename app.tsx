@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { ChangeEvent, FormEvent, MouseEvent, ReactNode, Ref } from "react";
+import type { ChangeEvent, FormEvent, MouseEvent, ReactElement, ReactNode, Ref } from "react";
 import {
   definePluginApp,
   experimental_copyToClipboard,
@@ -42,6 +42,7 @@ import {
 } from "@/components/ui/settings-section";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
@@ -190,6 +191,18 @@ function statusOf(c: Conversation, state: BuzzState): Status {
   return { text: "Connected", color: "var(--success)" };
 }
 
+/** bb's own tooltip. The system's one, from `title`, does not show up in the app. */
+function Tip({ text, align, children }: { text: string; align?: "start"; children: ReactElement }) {
+  return (
+    <TooltipProvider delayDuration={200}>
+      <Tooltip>
+        <TooltipTrigger asChild>{children}</TooltipTrigger>
+        <TooltipContent align={align} className="whitespace-pre-line">{text}</TooltipContent>
+      </Tooltip>
+    </TooltipProvider>
+  );
+}
+
 function Dot({ color }: { color: string }) {
   return <span aria-hidden className="size-1.5 shrink-0 rounded-full" style={{ backgroundColor: color }} />;
 }
@@ -243,15 +256,16 @@ function ConversationItem({ conversation, state, selected, onClick }: {
         <ConversationSummary conversation={conversation} state={state} />
       </button>
       {threadId && (
-        <button
-          type="button"
-          title="Open thread"
-          aria-label="Open thread"
-          onClick={() => navigate.toThread(threadId)}
-          className="mr-1 shrink-0 cursor-pointer rounded-md p-1.5 text-muted-foreground hover:bg-state-hover hover:text-foreground"
-        >
-          <Icon name="ArrowUpRight" className="size-4" />
-        </button>
+        <Tip text="Open thread">
+          <button
+            type="button"
+            aria-label="Open thread"
+            onClick={() => navigate.toThread(threadId)}
+            className="mr-1 shrink-0 cursor-pointer rounded-md p-1.5 text-muted-foreground hover:bg-state-hover hover:text-foreground"
+          >
+            <Icon name="ArrowUpRight" className="size-4" />
+          </button>
+        </Tip>
       )}
     </div>
   );
@@ -392,9 +406,11 @@ function ShowInThread({ message, threadId, state }: { message: Message; threadId
     else toast.error("The thread does not show this message");
   }, [going, status, data, items, message, threadId, state, navigate]);
   return (
-    <button type="button" title="Show in the thread" aria-label="Show in the thread" onClick={() => setGoing(true)} className={BUBBLE_BUTTON}>
-      <Icon name="ArrowUpRight" className="size-3" />
-    </button>
+    <Tip text="Show in the thread">
+      <button type="button" aria-label="Show in the thread" onClick={() => setGoing(true)} className={BUBBLE_BUTTON}>
+        <Icon name="ArrowUpRight" className="size-3" />
+      </button>
+    </Tip>
   );
 }
 
@@ -422,9 +438,11 @@ function Bubble({ message, route, threadId, state, textRef }: {
         {route}
         <span className="shrink-0">· {time}</span>
         <span className={cn("flex shrink-0", message.mine && "order-first")}>
-          <button type="button" title="Copy as Markdown" aria-label="Copy as Markdown" onClick={copy} className={BUBBLE_BUTTON}>
-            <Icon name={copied ? "Check" : "Copy"} className="size-3" />
-          </button>
+          <Tip text="Copy as Markdown">
+            <button type="button" aria-label="Copy as Markdown" onClick={copy} className={BUBBLE_BUTTON}>
+              <Icon name={copied ? "Check" : "Copy"} className="size-3" />
+            </button>
+          </Tip>
           {threadId && <ShowInThread message={message} threadId={threadId} state={state} />}
         </span>
       </span>
@@ -1289,10 +1307,12 @@ function FileCounts({ files }: { files: SharedFile[] }) {
     { icon: "Paperclip", files: files.filter((file) => !isImage(file)) },
   ];
   return groups.filter(({ files }) => files.length > 0).map(({ icon, files }) => (
-    <span key={icon} title={files.map(({ name, size }) => `${name} (${fileSize(size)})`).join("\n")} className="flex items-center gap-1">
-      <Icon name={icon} className="size-3.5" />
-      {files.length}
-    </span>
+    <Tip key={icon} align="start" text={files.map(({ name, size }) => `${name} (${fileSize(size)})`).join("\n")}>
+      <span className="flex items-center gap-1">
+        <Icon name={icon} className="size-3.5" />
+        {files.length}
+      </span>
+    </Tip>
   ));
 }
 
@@ -1315,7 +1335,6 @@ function MessageCard({ conversation, message, state }: {
     >
       <button
         type="button"
-        title="Read it in the side panel"
         onClick={() => panel.openTab({ tab: THREAD_TAB, target: { conversation: conversation.id, message: message.id } })}
         className="group flex min-w-0 cursor-pointer flex-col gap-1 text-left"
       >
