@@ -51,8 +51,12 @@ const showError = (error: unknown) => void toast.error(errorText(error));
 const plain = (markdown: string) =>
   markdown
     .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+    // A table: without its header, one row after another.
+    .replace(/^.*\|.*\n[ \t]*\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t:-]*)+$/gm, "")
+    .replace(/^[ \t]*\|(.*)$/gm, (_, row: string) => `${row.replace(/\|/g, " ")} ·`)
     .replace(/```\w*|`|\*\*|^\s*(?:#{1,6}|>|[-+*])\s+/gm, "")
     .replace(/\s+/g, " ")
+    .replace(/ ·\s*$/, "")
     .trim();
 
 const clock = (at: number) => new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
@@ -174,29 +178,30 @@ function MyPicture({ state }: { state: BuzzState }) {
   );
 }
 
-type Status = { text: string; icon: string; needsMe?: true };
+type Status = { text: string; color: string; needsMe?: true };
+const QUIET = "var(--muted-foreground)";
 function statusOf(c: Conversation, state: BuzzState): Status {
-  if (c.status === "closed") return { text: "Disconnected", icon: "Check" };
-  if (c.host !== state.host) return { text: `Waits on ${c.host}`, icon: "CloudOff" };
-  if (c.status === "invited") return { text: "Answer the invitation", icon: "MessageSquare", needsMe: true };
-  if (c.status === "paused") return { text: "Paused until you continue", icon: "Pause", needsMe: true };
-  if (c.working === "mine") return { text: "My agent is on it", icon: "MessageSquare" };
-  if (c.working === "theirs") return { text: `Waiting for ${c.peer.name}`, icon: "MessageSquare" };
-  return { text: "Active", icon: "MessageSquare" };
+  if (c.status === "closed") return { text: "Disconnected", color: QUIET };
+  if (c.host !== state.host) return { text: `Waits on ${c.host}`, color: QUIET };
+  if (c.status === "invited") return { text: "Answer the invitation", color: "var(--attention)", needsMe: true };
+  if (c.status === "paused") return { text: "Paused until you continue", color: "var(--attention)", needsMe: true };
+  if (c.working === "mine") return { text: "My agent is working", color: "oklch(70% .15 250)" };
+  if (c.working === "theirs") return { text: `Waiting for ${c.peer.name}`, color: "oklch(70% .15 300)" };
+  return { text: "Connected", color: "var(--success)" };
 }
 
-function StatusMark({ status }: { status: Status }) {
-  if (status.needsMe) return <span className="mx-0.5 size-2 shrink-0 rounded-full" style={{ backgroundColor: "var(--attention)" }} />;
-  return <Icon name={status.icon} className="size-3 shrink-0" />;
+function Dot({ color }: { color: string }) {
+  return <span aria-hidden className="size-1.5 shrink-0 rounded-full" style={{ backgroundColor: color }} />;
 }
 
-function StatusLine({ status }: { status: Status }) {
+function StatusLine({ status: { text, color, needsMe } }: { status: Status }) {
   return (
     <span
-      className={cn("flex items-center gap-1.5 text-xs", status.needsMe ? "font-medium text-foreground" : "text-muted-foreground")}
+      className={cn("flex items-center gap-1.5 text-xs", needsMe && "font-medium")}
+      style={{ color: `color-mix(in oklab, ${color} 70%, ${QUIET})` }}
     >
-      <StatusMark status={status} />
-      <span className="truncate">{status.text}</span>
+      <Dot color={color} />
+      <span className="truncate">{text}</span>
     </span>
   );
 }
@@ -366,6 +371,33 @@ function Files({ files, threadId, state }: { files: SharedFile[]; threadId: stri
   );
 }
 
+const BUBBLE_BUTTON =
+  "cursor-pointer rounded p-1 opacity-0 hover:bg-state-hover hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100";
+
+/** Goes to the message's card in the thread. The thread is searched for it only after a click. */
+function ShowInThread({ message, threadId, state }: { message: Message; threadId: string; state: BuzzState }) {
+  const navigate = useBbNavigate();
+  const [going, setGoing] = useState(false);
+  const { items, status } = useConversationOutline(threadId, message.mine ? "assistant" : "user", { enabled: going });
+  const { data } = useRpcQuery({ contract: rpcContract, method: "threadMessages", input: { threadId }, enabled: going });
+  useEffect(() => {
+    if (!going || status === "loading" || !data) return;
+    setGoing(false);
+    const place = items.find((item) => {
+      if (!message.mine) return delivered(item.preview, data, ofThread(state, threadId)).some((m) => m.id === message.id);
+      const sent = data.find((m) => m.id === message.id);
+      return sent?.afterSeq != null && item.messageSeq > sent.afterSeq;
+    });
+    if (place) navigate.toThread(threadId, { messageSeq: place.messageSeq });
+    else toast.error("The thread does not show this message");
+  }, [going, status, data, items, message, threadId, state, navigate]);
+  return (
+    <button type="button" title="Show in the thread" aria-label="Show in the thread" onClick={() => setGoing(true)} className={BUBBLE_BUTTON}>
+      <Icon name="ArrowUpRight" className="size-3" />
+    </button>
+  );
+}
+
 function Bubble({ message, route, threadId, state, textRef }: {
   message: Message;
   threadId: string | null;
@@ -389,18 +421,12 @@ function Bubble({ message, route, threadId, state, textRef }: {
       <span className="flex max-w-full items-center gap-1.5 text-xs text-muted-foreground">
         {route}
         <span className="shrink-0">· {time}</span>
-        <button
-          type="button"
-          title="Copy as Markdown"
-          aria-label="Copy as Markdown"
-          onClick={copy}
-          className={cn(
-            "cursor-pointer rounded p-1 opacity-0 hover:bg-state-hover hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100",
-            message.mine && "order-first",
-          )}
-        >
-          <Icon name={copied ? "Check" : "Copy"} className="size-3" />
-        </button>
+        <span className={cn("flex shrink-0", message.mine && "order-first")}>
+          <button type="button" title="Copy as Markdown" aria-label="Copy as Markdown" onClick={copy} className={BUBBLE_BUTTON}>
+            <Icon name={copied ? "Check" : "Copy"} className="size-3" />
+          </button>
+          {threadId && <ShowInThread message={message} threadId={threadId} state={state} />}
+        </span>
       </span>
       <div
         ref={textRef}
@@ -658,7 +684,7 @@ function connectionText(state: BuzzState): string {
 
 function ConnectionDot({ state }: { state: BuzzState }) {
   const color = state.error ? "var(--destructive)" : state.connection === "online" ? "var(--success)" : "var(--attention)";
-  return <span aria-hidden className="size-1.5 shrink-0 rounded-full" style={{ backgroundColor: color }} />;
+  return <Dot color={color} />;
 }
 
 /** Leaving also ends what still runs there. */
@@ -1152,7 +1178,7 @@ function ThreadSection({ threadId }: ExperimentalThreadContextCardProps) {
               leading={<Avatar person={c.peer} state={state} className="size-4 text-[10px]" />}
               label={`${c.peer.name}: ${c.topic}`}
               title={statusOf(c, state).text}
-              trailing={<StatusMark status={statusOf(c, state)} />}
+              trailing={<Dot color={statusOf(c, state).color} />}
               onClick={() => panel.openTab({ tab: THREAD_TAB, target: { conversation: c.id, message: null } })}
             />
           </li>
@@ -1189,7 +1215,6 @@ function RunningConversations() {
               <Avatar person={c.peer} state={state} className="size-4 text-[10px]" />
               <span className="min-w-0 truncate text-foreground">{c.peer.name}: {c.topic}</span>
               <StatusLine status={statusOf(c, state)} />
-              <span className="ml-auto shrink-0">{c.messageCount} {c.messageCount === 1 ? "message" : "messages"}</span>
             </button>
             <Controls conversation={c} state={state} className="h-6 gap-1.5 rounded px-2" />
           </div>
@@ -1241,8 +1266,13 @@ const DELIVERY = "data-buzz-delivery";
 const ROW = `[data-timeline-row-id]:has([${DELIVERY}])`;
 /** On the line above the composer: light runs across it while the agents exchange messages. */
 const WORKING = "data-buzz-working";
+/** On a card in the thread. bb scrolls a linked message to the top and tints its row only slightly. */
+const CARD = "data-buzz-card";
 const STYLE = `
   ${ROW} > [data-message-column] { display: none; }
+  [data-timeline-row-id]:has([${CARD}]) { scroll-margin-top: 30vh; }
+  @keyframes buzz-lit { from, 50% { background-color: ${LIT}; } }
+  .bb-search-flash [${CARD}] { animation: buzz-lit 1.7s ease-out; }
   @keyframes buzz-working { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
   [${WORKING}]::after {
     content: ""; position: absolute; inset: 0 auto 0 0; width: 40%; pointer-events: none;
@@ -1252,17 +1282,16 @@ const STYLE = `
   @media (prefers-reduced-motion: reduce) { [${WORKING}]::after { display: none; } }
 `;
 
-/** How many images and other files a message has; the side panel shows them. */
+/** How many images and other files a message has, with their names on hover; the side panel shows them. */
 function FileCounts({ files }: { files: SharedFile[] }) {
-  const images = files.filter(isImage).length;
-  const counts = [
-    { icon: "ideal-buzz/image", count: images, label: images === 1 ? "image" : "images" },
-    { icon: "Paperclip", count: files.length - images, label: files.length - images === 1 ? "file" : "files" },
+  const groups = [
+    { icon: "ideal-buzz/image", files: files.filter(isImage) },
+    { icon: "Paperclip", files: files.filter((file) => !isImage(file)) },
   ];
-  return counts.filter(({ count }) => count > 0).map(({ icon, count, label }) => (
-    <span key={icon} title={`${count} ${label}`} className="flex items-center gap-1">
+  return groups.filter(({ files }) => files.length > 0).map(({ icon, files }) => (
+    <span key={icon} title={files.map(({ name, size }) => `${name} (${fileSize(size)})`).join("\n")} className="flex items-center gap-1">
       <Icon name={icon} className="size-3.5" />
-      {count}
+      {files.length}
     </span>
   ));
 }
@@ -1278,6 +1307,7 @@ function MessageCard({ conversation, message, state }: {
   const { mine } = message;
   return (
     <div
+      {...{ [CARD]: "" }}
       className={cn(
         "flex w-[85%] min-w-0 flex-col rounded-lg border border-border px-3 py-2 text-sm text-foreground hover:bg-state-hover",
         mine ? "self-end" : "self-start",
