@@ -609,3 +609,17 @@ it("never recovers private thread output or silently retries an offline share", 
   expect(c.harness.inspection.sdk.callsTo("threads.output")).toHaveLength(0);
   expect(c.send).not.toHaveBeenCalled();
 });
+
+it("disconnects the conversations of a thread that is archived or deleted", async () => {
+  for (const event of ["thread.archived", "thread.deleted"] as const) {
+    const c = await conversation();
+    await c.accept();
+    await c.harness.behavior.emitThreadEvent(event, { thread: makeThreadResponse({ id: "elsewhere" }) });
+    expect((await c.state()).status).toBe("open");
+    await c.harness.behavior.emitThreadEvent(event, { thread: makeThreadResponse({ id: "work" }) });
+    expect((await c.state()).status).toBe("closed");
+    expect(relay.posted.map((m) => m.type)).toEqual(["stop"]);
+    await c.harness.behavior.emitThreadEvent(event, { thread: makeThreadResponse({ id: "work" }) });
+    expect(relay.posted).toHaveLength(1);
+  }
+});

@@ -292,6 +292,18 @@ export default async function plugin(bb: BbPluginApi) {
     store.markHandled(store.messages(id, true).map((m) => m.id));
     store.update(id, { status: "closed" });
   }
+  const disconnect = (id: string) =>
+    inOrder(id, async () => {
+      const row = existing(id);
+      if (row.status === "closed") return;
+      await sendStop(row);
+      close(id);
+    });
+  // Nobody reads such a thread any more, so the other side should not keep writing to it.
+  for (const event of ["thread.archived", "thread.deleted"] as const)
+    bb.events.on(event, async ({ thread }) => {
+      for (const row of store.conversations()) if (row.work_thread_id === thread.id) await disconnect(row.id);
+    });
 
   async function receive(from: string, channel: string, messages: Incoming[]): Promise<void> {
     if (!/^[A-Za-z0-9_-]{1,128}$/.test(channel)) throw new Error("Invalid Buzz conversation ID");
@@ -660,14 +672,8 @@ export default async function plugin(bb: BbPluginApi) {
       });
     },
     async stop({ id }) {
-      return inOrder(id, async () => {
-        const row = existing(id);
-        if (row.status !== "closed") {
-          await sendStop(row);
-          close(id);
-        }
-        return { ok: true as const };
-      });
+      await disconnect(id);
+      return { ok: true as const };
     },
     async clear({ ids }) {
       for (const id of ids) if (existing(id).status === "closed") store.update(id, { hidden: 1 });

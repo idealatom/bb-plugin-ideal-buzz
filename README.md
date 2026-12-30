@@ -34,7 +34,7 @@ The color of the status next to a person's name says what is going on:
 - **Amber**: it is your turn, to answer an invitation or to continue after a pause.
 - **Gray**: the link ended, or its server is not the active one.
 
-**Disconnect** ends the link between the two threads. It leaves the threads, work in progress and history intact. Ended conversations stay in a list on the **Buzz** page until you press **Clear** there; their threads keep the messages.
+**Disconnect** ends the link between the two threads. It leaves the threads, work in progress and history intact. Archiving or deleting your thread disconnects it too. Ended conversations stay in a list on the **Buzz** page until you press **Clear** there; their threads keep the messages.
 
 ### When you are called
 
