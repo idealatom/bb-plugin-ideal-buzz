@@ -18,6 +18,7 @@ import {
   useRealtime,
   useRpc,
   useSdk,
+  useSettings,
 } from "@get-bb/plugin-sdk/app";
 import type {
   ExperimentalMessageMetadataProps,
@@ -386,6 +387,9 @@ function Files({ files, threadId, state }: { files: SharedFile[]; threadId: stri
   );
 }
 
+/** The user's setting: whether the thread itself shows the messages, not only the side panel. */
+const useMessagesInThread = () => useSettings().values?.messagesInThread !== false;
+
 const BUBBLE_BUTTON =
   "cursor-pointer rounded p-1 opacity-0 hover:bg-state-hover hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100";
 
@@ -422,6 +426,7 @@ function Bubble({ message, route, threadId, state, textRef }: {
   state: BuzzState;
   textRef?: Ref<HTMLDivElement>;
 }) {
+  const messagesInThread = useMessagesInThread();
   const [copied, setCopied] = useState(false);
   useEffect(() => {
     if (!copied) return;
@@ -444,7 +449,7 @@ function Bubble({ message, route, threadId, state, textRef }: {
               <Icon name={copied ? "Check" : "Copy"} className="size-3" />
             </button>
           </Tip>
-          {threadId && <ShowInThread message={message} threadId={threadId} state={state} />}
+          {threadId && messagesInThread && <ShowInThread message={message} threadId={threadId} state={state} />}
         </span>
       </span>
       <div
@@ -1293,7 +1298,7 @@ const WORKING = "data-buzz-working";
 /** On a card in the thread. bb scrolls a linked message to the top and tints its row only slightly. */
 const CARD = "data-buzz-card";
 const STYLE = `
-  ${ROW} > [data-message-column] { display: none; }
+  ${ROW} > [data-message-column], [data-timeline-row-id]:has([${DELIVERY}="hidden"]) { display: none; }
   [data-timeline-row-id]:has([${CARD}]) { scroll-margin-top: 30vh; }
   @keyframes buzz-lit { from, 50% { background-color: ${LIT}; } }
   .bb-search-flash [${CARD}] { animation: buzz-lit 1.7s ease-out; }
@@ -1378,6 +1383,7 @@ function delivered(preview: string, messages: ThreadMessage[], here: Conversatio
 /** Cards for the messages that arrived with this user message, or were sent just before this reply. */
 function BuzzMetadata({ message }: ExperimentalMessageMetadataProps) {
   const { state } = useBuzz();
+  const messagesInThread = useMessagesInThread();
   const here = ofThread(state, message.threadId);
   const enabled = here.length > 0;
   const { items, status } = useConversationOutline(message.threadId, message.role, { enabled });
@@ -1400,6 +1406,7 @@ function BuzzMetadata({ message }: ExperimentalMessageMetadataProps) {
     return conversation ? [<MessageCard key={m.id} conversation={conversation} message={m} state={state} />] : [];
   });
   if (cards.length === 0) return null;
+  if (!messagesInThread) return incoming && <span {...{ [DELIVERY]: "hidden" }} />;
   return (
     <span {...(incoming ? { [DELIVERY]: "" } : {})} className="flex w-full min-w-0 flex-col gap-1.5 py-1">
       {cards}

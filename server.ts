@@ -24,6 +24,12 @@ const failure = (error: unknown) => ({
 
 export default async function plugin(bb: BbPluginApi) {
   const settings = bb.settings.define({
+    messagesInThread: {
+      type: "boolean",
+      label: "Show messages in the thread",
+      description: "The first lines of each Buzz message, between your agent's replies. The side panel has all of them either way.",
+      default: true,
+    },
     secretKey: {
       type: "string",
       label: "Identity key",
