@@ -192,7 +192,8 @@ function statusOf(c: Conversation, state: BuzzState): Status {
 }
 
 /** bb's own tooltip, the theme colors it. The system's one, from `title`, does not show up in the app. */
-function Tip({ text, align, children }: { text: string; align?: "start"; children: ReactElement }) {
+function Tip({ text, align, children }: { text: string | undefined; align?: "start"; children: ReactElement }) {
+  if (!text) return children;
   return (
     <TooltipProvider delayDuration={200}>
       <Tooltip>
@@ -357,28 +358,28 @@ function Files({ files, threadId, state }: { files: SharedFile[]; threadId: stri
           navigate.experimental_openFilePreview({ target: target(path!), location: null });
         };
         return (
-          <div
-            key={index}
-            title={path ? undefined : "Not downloaded yet"}
-            onClickCapture={path ? open : undefined}
-            className={cn(
-              "flex max-w-full items-center gap-2 rounded-md border border-border bg-background px-2.5 py-1.5 text-sm",
-              path && "cursor-pointer hover:bg-state-hover",
-            )}
-          >
-            <Icon name="Paperclip" className="size-3.5 shrink-0 text-muted-foreground" />
-            {path
-              ? (
-                <Markdown
-                  content={`${label(file)}(${fileUrl(path)})`}
-                  className="min-w-0 wrap-anywhere"
-                  // Without a thread around, as on the Buzz page, bb would show a link to a file as plain text.
-                  experimental_document={threadId === null ? undefined : { threadId, rootPath: "/", target: { kind: "thread-storage", threadId, path: name } }}
-                />
-              )
-              : <span className="min-w-0 wrap-anywhere text-muted-foreground">{name}</span>}
-            <span className="shrink-0 text-xs text-muted-foreground">{fileSize(size)}</span>
-          </div>
+          <Tip key={index} text={path ? undefined : "Not downloaded yet"}>
+            <div
+              onClickCapture={path ? open : undefined}
+              className={cn(
+                "flex max-w-full items-center gap-2 rounded-md border border-border bg-background px-2.5 py-1.5 text-sm",
+                path && "cursor-pointer hover:bg-state-hover",
+              )}
+            >
+              <Icon name="Paperclip" className="size-3.5 shrink-0 text-muted-foreground" />
+              {path
+                ? (
+                  <Markdown
+                    content={`${label(file)}(${fileUrl(path)})`}
+                    className="min-w-0 wrap-anywhere"
+                    // Without a thread around, as on the Buzz page, bb would show a link to a file as plain text.
+                    experimental_document={threadId === null ? undefined : { threadId, rootPath: "/", target: { kind: "thread-storage", threadId, path: name } }}
+                  />
+                )
+                : <span className="min-w-0 wrap-anywhere text-muted-foreground">{name}</span>}
+              <span className="shrink-0 text-xs text-muted-foreground">{fileSize(size)}</span>
+            </div>
+          </Tip>
         );
       })}
     </div>
@@ -858,16 +859,17 @@ function ConversationView({ conversation, state, target, here, others = [], onCh
       <header className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border p-3">
         {others.length > 0 ? (
           <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <button
-                type="button"
-                title="Choose a conversation"
-                className="-m-1 flex min-w-40 flex-1 cursor-pointer items-center gap-2 rounded-md p-1 text-left hover:bg-state-hover"
-              >
-                {title}
-                <Icon name="ChevronDown" className="size-4 shrink-0 text-muted-foreground" />
-              </button>
-            </DropdownMenuTrigger>
+            <Tip text="Choose a conversation">
+              <DropdownMenuTrigger asChild>
+                <button
+                  type="button"
+                  className="-m-1 flex min-w-40 flex-1 cursor-pointer items-center gap-2 rounded-md p-1 text-left hover:bg-state-hover"
+                >
+                  {title}
+                  <Icon name="ChevronDown" className="size-4 shrink-0 text-muted-foreground" />
+                </button>
+              </DropdownMenuTrigger>
+            </Tip>
             <DropdownMenuContent align="start" className="max-h-96 w-80 overflow-y-auto">
               {[conversation, ...others].map((c) => (
                 <DropdownMenuItem key={c.id} onSelect={() => onChoose?.(c.id)} className={cn(c.id === id && "bg-state-active")}>
@@ -994,23 +996,24 @@ function ServerHeader({ state }: { state: BuzzState }) {
     <section className="space-y-2">
       <div className="flex items-center gap-1">
         <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <button
-              type="button"
-              title="Switch server"
-              className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-md p-2 text-left text-sm hover:bg-state-hover"
-            >
-              <Avatar person={state.me} state={state} className="size-8 text-sm" />
-              <span className="min-w-0 flex-1">
-                <span className="block truncate font-medium">{state.me.name}</span>
-                <span className="flex items-center gap-1.5 text-xs text-muted-foreground" title={connectionText(state)}>
-                  <ConnectionDot state={state} />
-                  <span className="truncate">{state.error ?? state.host}</span>
+          <Tip text={`Switch server\n${connectionText(state)}`}>
+            <DropdownMenuTrigger asChild>
+              <button
+                type="button"
+                className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-md p-2 text-left text-sm hover:bg-state-hover"
+              >
+                <Avatar person={state.me} state={state} className="size-8 text-sm" />
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate font-medium">{state.me.name}</span>
+                  <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                    <ConnectionDot state={state} />
+                    <span className="truncate">{state.error ?? state.host}</span>
+                  </span>
                 </span>
-              </span>
-              <Icon name="ChevronDown" className="size-4 shrink-0 text-muted-foreground" />
-            </button>
-          </DropdownMenuTrigger>
+                <Icon name="ChevronDown" className="size-4 shrink-0 text-muted-foreground" />
+              </button>
+            </DropdownMenuTrigger>
+          </Tip>
           <DropdownMenuContent align="start" className="w-72" mobileTitle="Switch server">
             {state.servers.map((host) => (
               <DropdownMenuItem key={host} onSelect={() => void rpc.call("activate", { host }).catch(showError)}>
@@ -1022,9 +1025,11 @@ function ServerHeader({ state }: { state: BuzzState }) {
             <DropdownMenuItem onSelect={settings}><Icon name="Plus" className="size-4" /> Add a server</DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
-        <Button variant="ghost" size="icon" className="size-8 shrink-0 text-muted-foreground" aria-label="Buzz settings" onClick={settings}>
-          <Icon name="Settings" />
-        </Button>
+        <Tip text="Buzz settings">
+          <Button variant="ghost" size="icon" className="size-8 shrink-0 text-muted-foreground" aria-label="Buzz settings" onClick={settings}>
+            <Icon name="Settings" />
+          </Button>
+        </Tip>
       </div>
       {state.canInvite && (
         <Button size="sm" variant="outline" className="w-full" onClick={invite}><Icon name="Link" /> Copy invite link</Button>
@@ -1068,29 +1073,28 @@ function BuzzPage({ subPath }: PluginNavPanelProps) {
         {waiting.length > 0 && <Group title="Needs you">{items(waiting)}</Group>}
         <Group title="People">
           {state.people.map((p) => (
-            <button
-              key={p.pubkey}
-              type="button"
-              title={`Settings for ${p.name}`}
-              onClick={show(personPath(p))}
-              className={cn(
-                "flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1 text-left hover:bg-state-hover",
-                p === person && "bg-state-active",
-              )}
-            >
-              <Avatar person={p} state={state} />
-              <span className="min-w-0 flex-1 truncate">{p.name}</span>
-              {p.autoAccept && (
-                <span
-                  title={`${p.name} can start work here without asking you`}
-                  className="flex shrink-0 items-center gap-1 text-xs"
-                  style={{ color: "var(--attention)" }}
-                >
-                  <Icon name="AlertTriangle" className="size-3.5" />
-                  Auto-accept
-                </span>
-              )}
-            </button>
+            <Tip key={p.pubkey} text={`Settings for ${p.name}${p.autoAccept ? "\nCan start work here without asking you" : ""}`}>
+              <button
+                type="button"
+                onClick={show(personPath(p))}
+                className={cn(
+                  "flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1 text-left hover:bg-state-hover",
+                  p === person && "bg-state-active",
+                )}
+              >
+                <Avatar person={p} state={state} />
+                <span className="min-w-0 flex-1 truncate">{p.name}</span>
+                {p.autoAccept && (
+                  <span
+                    className="flex shrink-0 items-center gap-1 text-xs"
+                    style={{ color: "var(--attention)" }}
+                  >
+                    <Icon name="AlertTriangle" className="size-3.5" />
+                    Auto-accept
+                  </span>
+                )}
+              </button>
+            </Tip>
           ))}
           {state.people.length === 0 && <p className="px-2 text-muted-foreground">Nobody else yet</p>}
         </Group>
@@ -1191,15 +1195,16 @@ function ThreadSection({ threadId }: ExperimentalThreadContextCardProps) {
         items={here}
         getKey={(c) => c.id}
         renderItem={(c) => (
-          <li className="list-none">
-            <ThreadContextCardRow
-              leading={<Avatar person={c.peer} state={state} className="size-4 text-[10px]" />}
-              label={`${c.peer.name}: ${c.topic}`}
-              title={statusOf(c, state).text}
-              trailing={<Dot color={statusOf(c, state).color} />}
-              onClick={() => panel.openTab({ tab: THREAD_TAB, target: { conversation: c.id, message: null } })}
-            />
-          </li>
+          <Tip text={statusOf(c, state).text}>
+            <li className="list-none">
+              <ThreadContextCardRow
+                leading={<Avatar person={c.peer} state={state} className="size-4 text-[10px]" />}
+                label={`${c.peer.name}: ${c.topic}`}
+                trailing={<Dot color={statusOf(c, state).color} />}
+                onClick={() => panel.openTab({ tab: THREAD_TAB, target: { conversation: c.id, message: null } })}
+              />
+            </li>
+          </Tip>
         )}
       />
     </InfoSection>
@@ -1224,16 +1229,17 @@ function RunningConversations() {
           className="relative overflow-hidden rounded-lg border border-border bg-surface-raised-solid text-xs text-muted-foreground"
         >
           <div className="flex items-center gap-0.5 p-1">
-            <button
-              type="button"
-              title="Show the conversation in the side panel"
-              onClick={() => panel.openTab({ tab: THREAD_TAB, target: { conversation: c.id, message: null } })}
-              className="flex min-h-6 min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded px-2 py-1 text-left hover:bg-state-hover"
-            >
-              <Avatar person={c.peer} state={state} className="size-4 text-[10px]" />
-              <span className="min-w-0 truncate text-foreground">{c.peer.name}: {c.topic}</span>
-              <StatusLine status={statusOf(c, state)} />
-            </button>
+            <Tip text="Show the conversation in the side panel">
+              <button
+                type="button"
+                onClick={() => panel.openTab({ tab: THREAD_TAB, target: { conversation: c.id, message: null } })}
+                className="flex min-h-6 min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded px-2 py-1 text-left hover:bg-state-hover"
+              >
+                <Avatar person={c.peer} state={state} className="size-4 text-[10px]" />
+                <span className="min-w-0 truncate text-foreground">{c.peer.name}: {c.topic}</span>
+                <StatusLine status={statusOf(c, state)} />
+              </button>
+            </Tip>
             <Controls conversation={c} state={state} className="h-6 gap-1.5 rounded px-2" />
           </div>
         </section>
