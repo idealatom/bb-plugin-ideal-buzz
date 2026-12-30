@@ -1248,21 +1248,24 @@ function RunningConversations() {
         <section
           key={c.id}
           {...(c.working ? { [WORKING]: "" } : {})}
-          className="relative overflow-hidden rounded-lg border border-border bg-surface-raised-solid text-xs text-muted-foreground"
+          className="@container/bar relative overflow-hidden rounded-lg border border-border bg-surface-raised-solid text-xs text-muted-foreground"
         >
-          <div className="flex items-center gap-0.5 p-1">
+          {/* Without room for one line, the buttons fill a line of their own. */}
+          <div className="flex flex-col gap-2 p-2 @md/bar:flex-row @md/bar:items-center @md/bar:gap-0.5 @md/bar:p-1">
             <Tip text="Show the conversation in the side panel">
               <button
                 type="button"
                 onClick={() => panel.openTab({ tab: THREAD_TAB, target: { conversation: c.id, message: null } })}
-                className="flex min-h-6 min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded px-2 py-1 text-left hover:bg-state-hover"
+                className="flex min-h-6 min-w-0 cursor-pointer items-center gap-1.5 rounded px-1 py-1 text-left hover:bg-state-hover @md/bar:flex-1 @md/bar:px-2"
               >
                 <Avatar person={c.peer} state={state} className="size-4 text-[10px]" />
                 <span className="min-w-0 truncate text-foreground">{c.peer.name}: {c.topic}</span>
                 <StatusLine status={statusOf(c, state)} />
               </button>
             </Tip>
-            <Controls conversation={c} state={state} className="h-6 gap-1.5 rounded px-2" />
+            <span className="flex gap-2 *:flex-1 @md/bar:gap-0.5 @md/bar:*:flex-none">
+              <Controls conversation={c} state={state} className="h-6 gap-1.5 rounded px-2 max-md:pointer-coarse:h-9" />
+            </span>
           </div>
         </section>
       ))}
