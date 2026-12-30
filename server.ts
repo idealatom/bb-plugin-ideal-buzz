@@ -8,7 +8,7 @@ import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { BuzzClient, parseInvite, parsePicture, type Incoming, type Member, type Profile } from "./buzz.js";
 import { rpcContract, type Conversation } from "./contract.js";
-import { DEFAULT_RULES, conversationPrompt, type Part, type PromptMessage } from "./prompts.js";
+import { DEFAULT_RULES, REPORTING, conversationPrompt, heading, type PromptMessage } from "./prompts.js";
 import { Store, type ConversationRow, type MessageRow } from "./store.js";
 
 export { rpcContract };
@@ -68,6 +68,7 @@ export default async function plugin(bb: BbPluginApi) {
     name: (await settings.get()).displayName,
     picture: (await bb.storage.kv.get<string>("picture")) ?? null,
   });
+  const rulesFor = async (pubkey: string) => store.person(pubkey).rules ?? (await settings.get()).rules;
   const existing = (id: string) => {
     const row = store.conversation(id);
     if (!row) throw new Error("There is no such conversation");
@@ -83,14 +84,6 @@ export default async function plugin(bb: BbPluginApi) {
 
   // ---- Talking to threads ----
 
-  const toInput = (parts: Part[]) =>
-    parts.map(({ text, hidden }, index) => ({
-      type: "text" as const,
-      // bb shows the visible parts as one text with nothing in between.
-      text: !hidden && parts.slice(index + 1).some((part) => !part.hidden) ? `${text}\n\n` : text,
-      mentions: [],
-      ...(hidden ? { visibility: "agent-only" as const } : {}),
-    }));
   const notify = (id: string, message: string) => bb.realtime.publish("notice", { id, message });
 
   /** Saves attached files where the agent can open them and returns lines that name them. */
@@ -117,7 +110,12 @@ export default async function plugin(bb: BbPluginApi) {
   async function incomingInput(row: ConversationRow, batch: MessageRow[]) {
     const messages: PromptMessage[] = [];
     for (const m of batch) messages.push({ type: m.type, text: m.text, files: await fetchFiles(m) });
-    return toInput(conversationPrompt(row.id, nameOf(row.peer), row.topic, row.rules, messages));
+    const peer = nameOf(row.peer);
+    const part = (text: string) => ({ type: "text" as const, text, mentions: [] });
+    return [
+      { ...part(conversationPrompt(row.id, peer, row.topic, row.rules, messages)), visibility: "agent-only" as const },
+      part(heading(peer, batch.map((m) => m.id))),
+    ];
   }
 
   // A peer can add work to the local thread, never steer its current turn or control its lifetime.
@@ -155,11 +153,47 @@ export default async function plugin(bb: BbPluginApi) {
     changed();
   }
 
+  /** Accepts an invitation. The caller holds the conversation's queue. */
+  async function openThread(id: string, projectId: string, rules: string): Promise<string> {
+    const row = existing(id);
+    if (row.status !== "invited") throw new Error("This invitation is no longer pending.");
+    online();
+    const incoming = store.messages(id).filter((m) => m.author === row.peer);
+    const thread = await bb.sdk.threads.spawn({
+      projectId,
+      title: `${nameOf(row.peer)}: ${row.topic}`,
+      environment: { type: "project-default" },
+      visibility: "visible",
+      input: await incomingInput({ ...row, rules }, incoming),
+    });
+    store.update(id, {
+      status: "open", work_thread_id: thread.id, rules, sent: 0,
+      plain_since: Math.floor(Date.now() / 1000) * 1000,
+    });
+    store.markHandled(incoming.map((m) => m.id));
+    return thread.id;
+  }
+
+  /** A new invitation waits for the user, unless they let this person's ones in. */
+  async function announce(id: string): Promise<void> {
+    const { status, peer, topic } = existing(id);
+    if (status !== "invited") return;
+    const { auto_accept, project_id } = store.person(peer);
+    if (!auto_accept || !project_id) return notify(id, `${nameOf(peer)} invited you to discuss ${topic}`);
+    try {
+      await openThread(id, project_id, await rulesFor(peer));
+      notify(id, `${nameOf(peer)} started a conversation: ${topic}`);
+    } catch (error) {
+      notify(id, `${nameOf(peer)} invited you to discuss ${topic}. It could not be accepted automatically: ${(error as Error).message}`);
+    }
+  }
+
   // ---- Receiving ----
 
   async function receive(channel: string, messages: Incoming[]): Promise<void> {
     if (!/^[A-Za-z0-9_-]{1,128}$/.test(channel)) throw new Error("Invalid Buzz conversation ID");
-    if (!store.conversation(channel)) {
+    const isNew = !store.conversation(channel);
+    if (isNew) {
       const start = messages.find((m) => m.type === "start");
       // Without a start by someone else, this identity began the conversation in another bb.
       if (!start || start.author === me) return;
@@ -170,13 +204,12 @@ export default async function plugin(bb: BbPluginApi) {
         topic,
         direction: "in",
         status: "invited",
-        rules: (await settings.get()).rules,
+        rules: await rulesFor(start.author),
         work_thread_id: null,
         plain_since: null,
         sent: 0,
         created_at: start.createdAt,
       });
-      notify(channel, `${nameOf(start.author)} invited you to discuss ${topic}`);
     }
     for (const message of messages) {
       const row = existing(channel);
@@ -195,6 +228,7 @@ export default async function plugin(bb: BbPluginApi) {
       }
       break;
     }
+    if (isNew) await announce(channel);
     await deliver(channel);
   }
 
@@ -331,7 +365,7 @@ export default async function plugin(bb: BbPluginApi) {
           id, peer, topic,
           direction: "out",
           status: "open",
-          rules: (await settings.get()).rules,
+          rules: await rulesFor(peer),
           work_thread_id: threadId,
           plain_since: opening.createdAt,
           sent: 0,
@@ -339,7 +373,7 @@ export default async function plugin(bb: BbPluginApi) {
         });
         store.addMessage(id, opening, true, anchor);
         watch(active, [id]);
-        return text(`Invited ${nameOf(peer)}. Conversation ${id}. Replies arrive here. Only buzz_send shares further messages and files.`);
+        return text(`Invited ${nameOf(peer)}. Conversation ${id}. Replies arrive here. Only buzz_send shares further messages and files. ${REPORTING}`);
       }).catch(failure);
     },
   });
@@ -380,6 +414,7 @@ export default async function plugin(bb: BbPluginApi) {
       id: row.id,
       peer: { pubkey: row.peer, name: nameOf(row.peer) },
       topic: row.topic,
+      rules: row.rules,
       direction: row.direction,
       status: row.status,
       threadId: row.work_thread_id,
@@ -401,7 +436,16 @@ export default async function plugin(bb: BbPluginApi) {
         canInvite: role === "owner" || role === "admin",
         people: members
           .filter((m) => m.pubkey !== me)
-          .map((m) => ({ pubkey: m.pubkey, name: nameOf(m.pubkey) })),
+          .map(({ pubkey }) => {
+            const person = store.person(pubkey);
+            return {
+              pubkey,
+              name: nameOf(pubkey),
+              projectId: person.project_id,
+              rules: person.rules ?? rules,
+              autoAccept: person.auto_accept === 1,
+            };
+          }),
         conversations: rows.map(view),
         rules,
         pictures: Object.fromEntries(
@@ -417,8 +461,8 @@ export default async function plugin(bb: BbPluginApi) {
       await active.publishProfile(await myProfile());
       return { ok: true as const };
     },
-    receipts({ threadId }) {
-      return store.receipts(threadId);
+    threadMessages({ threadId }) {
+      return store.threadMessages(threadId, me);
     },
     messages({ id }) {
       return {
@@ -445,24 +489,26 @@ export default async function plugin(bb: BbPluginApi) {
       return { url: await online().createInvite() };
     },
     async accept({ id, projectId, rules }) {
+      return inOrder(id, async () => ({ threadId: await openThread(id, projectId, rules) }));
+    },
+    async setPerson({ pubkey, projectId, rules, autoAccept }) {
+      if (autoAccept && !projectId) throw new Error("Choose a project first.");
+      const common = (await settings.get()).rules;
+      store.setPerson({
+        pubkey,
+        project_id: projectId,
+        rules: rules === common ? null : rules,
+        auto_accept: autoAccept ? 1 : 0,
+      });
+      changed();
+      return { ok: true as const };
+    },
+    async setRules({ id, rules }) {
       return inOrder(id, async () => {
-        const row = existing(id);
-        if (row.status !== "invited") throw new Error("This invitation is no longer pending.");
-        online();
-        const incoming = store.messages(id).filter((m) => m.author === row.peer);
-        const thread = await bb.sdk.threads.spawn({
-          projectId,
-          title: `${nameOf(row.peer)}: ${row.topic}`,
-          environment: { type: "project-default" },
-          visibility: "visible",
-          input: await incomingInput({ ...row, rules }, incoming),
-        });
-        store.update(id, {
-          status: "open", work_thread_id: thread.id, rules, sent: 0,
-          plain_since: Math.floor(Date.now() / 1000) * 1000,
-        });
-        store.markHandled(incoming.map((m) => m.id));
-        return { threadId: thread.id };
+        const { status } = existing(id);
+        if (status !== "open" && status !== "paused") throw new Error("This conversation is not active.");
+        store.update(id, { rules });
+        return { ok: true as const };
       });
     },
     async stop({ id }) {

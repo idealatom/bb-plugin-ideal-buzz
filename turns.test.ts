@@ -82,7 +82,12 @@ async function conversation(settings: Record<string, unknown> = {}) {
     accept: () => behavior.callRpc("accept", { id, projectId: "p", rules: "Only review" }),
     stop: () => behavior.callRpc("stop", { id }),
     resume: () => behavior.callRpc("resume", { id }),
-    receipts: (threadId = "work") => behavior.callRpc("receipts", { threadId }),
+    setPerson: (settings: { projectId: string | null; rules: string; autoAccept: boolean }) =>
+      behavior.callRpc("setPerson", { pubkey: "peter", ...settings }),
+    person: async () => (await behavior.callRpc("state", null) as import("./contract.js").BuzzState).people.find((p) => p.pubkey === "peter")!,
+    conversations: async () => (await behavior.callRpc("state", null) as import("./contract.js").BuzzState).conversations,
+    setRules: (rules: string) => behavior.callRpc("setRules", { id, rules }),
+    threadMessages: (threadId = "work") => behavior.callRpc("threadMessages", { threadId }),
     start: (to: string, files: string[] = [], threadId = "work") =>
       behavior.callAgentTool("buzz_start", { to, topic: "New", message: "Invite", files }, { threadId, projectId: "p" }),
     idle: (lastAssistantText: string) => behavior.emitThreadEvent("thread.idle", {
@@ -123,20 +128,21 @@ it("only delivers standard chat from the linked peer after acceptance, once", as
   expect(c.send).toHaveBeenCalledTimes(2);
 });
 
-it("only shows successful sends in the sending thread, with filenames and no local paths", async () => {
+it("lists a thread's messages both ways, with filenames but no text, local paths or failed sends", async () => {
   const c = await conversation();
   await c.accept();
   await c.share("Sent to Peter", [file]);
   await c.start("Rustam");
   relay.online = false;
   await c.share("Failed to post");
-  const receipts = await c.receipts();
-  expect(receipts).toMatchObject([
-    { conversationId: "c1", text: "Sent to Peter", files: ["turns.test.ts"], turnId: "t1", afterSeq: 7 },
-    { text: "Invite", turnId: "t1", afterSeq: 7 },
+  const messages = await c.threadMessages();
+  expect(messages).toMatchObject([
+    { id: "opening", conversationId: "c1", mine: false, type: "start", turnId: null },
+    { conversationId: "c1", mine: true, type: "say", files: ["turns.test.ts"], turnId: "t1", afterSeq: 7 },
+    { mine: true, type: "start", turnId: "t1", afterSeq: 7 },
   ]);
-  expect(JSON.stringify(receipts)).not.toContain(file);
-  expect(await c.receipts("elsewhere")).toEqual([]);
+  for (const hidden of [file, "Sent to Peter", "Invite", "Failed to post"]) expect(JSON.stringify(messages)).not.toContain(hidden);
+  expect(await c.threadMessages("elsewhere")).toEqual([]);
   expect(c.send).not.toHaveBeenCalled();
 });
 
@@ -210,6 +216,84 @@ it("queues only new peer messages and links the same threads across many private
   expect(input).not.toContain("Other conversation");
   expect(input).not.toContain("Hi");
   expect((await c.state()).status).toBe("open");
+});
+
+it("shows only who wrote and which messages arrived, and gives their text to the agent", async () => {
+  const c = await conversation({ messageLimit: 1 });
+  await c.accept();
+  await c.share("one");
+  relay.deliver([
+    { ...incoming("peter", "say", "First text"), id: "aaaaaaaa11" },
+    { ...incoming("peter", "say", "Second text"), id: "bbbbbbbb22" },
+  ]);
+  await vi.waitFor(async () => expect((await c.state()).messageCount).toBe(4));
+  await c.resume();
+  const [{ input }] = c.send.mock.calls[0] as unknown as [{ input: { text: string; visibility?: string }[] }];
+  expect(input.filter((part) => !part.visibility).map((part) => part.text)).toEqual(["Buzz · Peter #aaaaaaaa #bbbbbbbb"]);
+  const hidden = input.filter((part) => part.visibility === "agent-only").map((part) => part.text).join();
+  expect(hidden).toContain("First text");
+  expect(hidden).toContain("Second text");
+});
+
+it("accepts a trusted person's new invitations in their project with their rules", async () => {
+  const c = await conversation();
+  await expect(c.setPerson({ projectId: null, rules: "r", autoAccept: true })).rejects.toThrow("Choose a project");
+  await c.setPerson({ projectId: "docs", rules: "Read only", autoAccept: true });
+  expect(await c.person()).toMatchObject({ projectId: "docs", rules: "Read only", autoAccept: true });
+  expect(c.spawn).not.toHaveBeenCalled();
+  relay.deliverTo("c2", [incoming("peter", "start", "Check the docs")]);
+  relay.deliverTo("c3", [incoming("rustam", "start", "Not trusted")]);
+  await vi.waitFor(async () => expect(await c.conversations()).toHaveLength(3));
+  expect(c.spawn).toHaveBeenCalledTimes(1);
+  expect(c.spawn).toHaveBeenCalledWith(expect.objectContaining({ projectId: "docs", visibility: "visible" }));
+  const input = JSON.stringify(c.spawn.mock.calls);
+  expect(input).toContain("Check the docs");
+  expect(input).toContain("Read only");
+  const status = Object.fromEntries((await c.conversations()).map((row) => [row.id, row.status]));
+  expect(status).toEqual({ c1: "invited", c2: "open", c3: "invited" });
+});
+
+it("leaves an invitation to the user when it cannot be accepted automatically", async () => {
+  const c = await conversation();
+  await c.setPerson({ projectId: "gone", rules: "r", autoAccept: true });
+  c.spawn.mockRejectedValueOnce(new Error("Project not found"));
+  relay.deliverTo("c2", [incoming("peter", "start", "Hello")]);
+  await vi.waitFor(() => expect(c.spawn).toHaveBeenCalledTimes(1));
+  await vi.waitFor(async () => expect((await c.conversations()).find((row) => row.id === "c2")).toMatchObject({ status: "invited", threadId: null }));
+  relay.deliverTo("c4", [incoming("peter", "start", "Taken back"), incoming("peter", "stop", "Never mind")]);
+  await vi.waitFor(async () => expect((await c.conversations()).find((row) => row.id === "c4")?.status).toBe("closed"));
+  expect(c.spawn).toHaveBeenCalledTimes(1);
+});
+
+it("follows the common rules until a person gets their own", async () => {
+  const c = await conversation({ rules: "Common" });
+  expect((await c.person()).rules).toBe("Common");
+  await c.setPerson({ projectId: "docs", rules: "Common", autoAccept: false });
+  await c.harness.behavior.setSettings({ rules: "Common v2" });
+  expect((await c.person()).rules).toBe("Common v2");
+  await c.setPerson({ projectId: "docs", rules: "Own", autoAccept: false });
+  expect((await c.person()).rules).toBe("Own");
+  await c.start("Rustam");
+  await c.start("Peter");
+  expect((await c.conversations()).map((row) => [row.peer.name, row.direction, row.rules]).sort()).toEqual([
+    ["Peter", "in", "Common"], ["Peter", "out", "Own"], ["Rustam", "out", "Common v2"],
+  ]);
+});
+
+it("changes the rules of a running conversation from the next message on", async () => {
+  const c = await conversation();
+  await expect(c.setRules("Too early")).rejects.toThrow("not active");
+  await c.accept();
+  await c.setRules("Answer in French");
+  expect((await c.state()).rules).toBe("Answer in French");
+  expect(c.send).not.toHaveBeenCalled();
+  relay.deliver([incoming("peter", "say", "Next")]);
+  await vi.waitFor(() => expect(c.send).toHaveBeenCalledTimes(1));
+  const input = JSON.stringify(c.send.mock.calls);
+  expect(input).toContain("Answer in French");
+  expect(input).not.toContain("Only review");
+  await c.stop();
+  await expect(c.setRules("Too late")).rejects.toThrow("not active");
 });
 
 it("rejects another thread and a pending decision before any upload, then sends a refusal alone", async () => {

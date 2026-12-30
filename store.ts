@@ -1,6 +1,6 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import type { Incoming, MessageType, RemoteFile } from "./buzz.js";
-import type { Receipt } from "./contract.js";
+import type { ThreadMessage } from "./contract.js";
 
 type Database = ReturnType<BbPluginApi["storage"]["database"]>;
 
@@ -17,6 +17,8 @@ export type ConversationRow = {
   sent: number;
   created_at: number;
 };
+/** The user's settings for one person's invitations; without own rules the common ones apply. */
+export type PersonRow = { pubkey: string; project_id: string | null; rules: string | null; auto_accept: 0 | 1 };
 export type StoredFile = RemoteFile & { path?: string };
 export type MessageRow = {
   id: string;
@@ -53,6 +55,8 @@ const MIGRATIONS = [
   `UPDATE conversations SET plain_since = unixepoch() * 1000 WHERE status IN ('open', 'paused')`,
   `ALTER TABLE messages ADD COLUMN turn_id TEXT`,
   `ALTER TABLE messages ADD COLUMN after_seq INTEGER`,
+  `CREATE TABLE people (
+    pubkey TEXT PRIMARY KEY, project_id TEXT, rules TEXT, auto_accept INTEGER NOT NULL)`,
 ];
 
 export class Store {
@@ -61,6 +65,17 @@ export class Store {
   constructor(storage: BbPluginApi["storage"]) {
     this.#db = storage.database();
     storage.migrate(this.#db, MIGRATIONS);
+  }
+
+  person(pubkey: string): PersonRow {
+    const row = this.#db.prepare("SELECT * FROM people WHERE pubkey = ?").get(pubkey) as PersonRow | undefined;
+    return row ?? { pubkey, project_id: null, rules: null, auto_accept: 0 };
+  }
+
+  setPerson(row: PersonRow): void {
+    this.#db
+      .prepare("INSERT OR REPLACE INTO people (pubkey, project_id, rules, auto_accept) VALUES (@pubkey, @project_id, @rules, @auto_accept)")
+      .run(row);
   }
 
   conversations(): ConversationRow[] {
@@ -112,14 +127,18 @@ export class Store {
     return result.changes > 0;
   }
 
-  receipts(threadId: string): Receipt[] {
+  threadMessages(threadId: string, me: string): ThreadMessage[] {
     const rows = this.#db.prepare(
-      `SELECT m.id, m.conversation_id AS conversationId, m.turn_id AS turnId, m.after_seq AS afterSeq,
-              substr(m.text, 1, 400) AS text, m.files
+      `SELECT m.id, m.conversation_id AS conversationId, m.author, m.type, m.files,
+              m.turn_id AS turnId, m.after_seq AS afterSeq
        FROM messages m JOIN conversations c ON c.id = m.conversation_id
-       WHERE c.work_thread_id = ? AND m.turn_id IS NOT NULL ORDER BY m.seq`,
-    ).all(threadId) as (Omit<Receipt, "files"> & { files: string })[];
-    return rows.map((row) => ({ ...row, files: (JSON.parse(row.files) as StoredFile[]).map((file) => file.name) }));
+       WHERE c.work_thread_id = ? ORDER BY m.seq`,
+    ).all(threadId) as (Omit<ThreadMessage, "files" | "mine"> & { files: string; author: string })[];
+    return rows.map(({ author, files, ...row }) => ({
+      ...row,
+      mine: author === me,
+      files: (JSON.parse(files) as StoredFile[]).map((file) => file.name),
+    }));
   }
 
   messages(conversationId: string, unhandledOnly = false): MessageRow[] {

@@ -106,8 +106,8 @@ describe.skipIf(!host || !adminKey)("people over a real relay", () => {
     expect(started.isError, started.text).toBe(false);
     const { id } = await invited("SEO audit");
     expect(started.text).toContain(id);
-    expect(await alice.rpc("receipts", { threadId: "audit" })).toMatchObject([
-      { conversationId: id, text: "Verify these findings", files: ["spec.md"], turnId: "t1", afterSeq: 7 },
+    expect(await alice.rpc("threadMessages", { threadId: "audit" })).toMatchObject([
+      { conversationId: id, mine: true, type: "start", files: ["spec.md"], turnId: "t1", afterSeq: 7 },
     ]);
     expect(peter.spawned).toHaveLength(0);
     const { threadId } = await peter.rpc("accept", { id, projectId: "p2", rules: "Ask before editing" });
@@ -172,8 +172,9 @@ describe.skipIf(!host || !adminKey)("people over a real relay", () => {
     expect(await peter.tool(threadId, "buzz_send", {
       conversation: id, message: "Found", files: [report],
     })).toMatchObject({ isError: false });
-    expect(await peter.rpc("receipts", { threadId })).toMatchObject([
-      { conversationId: id, text: "Found", files: ["отчёт.txt"] },
+    expect(await peter.rpc("threadMessages", { threadId })).toMatchObject([
+      { conversationId: id, mine: false, type: "start", files: ["orders.tsv"] },
+      { conversationId: id, mine: true, type: "say", files: ["отчёт.txt"] },
     ]);
     await eventually(() => expect(alice.sent.at(-1)?.threadId).toBe("lookup"));
     expect(alice.spawned).toHaveLength(before);
