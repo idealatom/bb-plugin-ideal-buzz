@@ -14,7 +14,7 @@
   },
   "bb": {
     "name": "Ideal Buzz",
-    "description": "Let your agent settle things with another person's agent, each in their own bb.",
+    "description": "Connect two people's bb threads so their agents can exchange messages and files.",
     "branding": {
       "icon": "MessageSquare"
     },

@@ -15,12 +15,14 @@ const KIND = {
   addedToChannel: 44100,
 } as const;
 
-export type MessageType = "start" | "say" | "done" | "stop";
+export type MessageType = "start" | "say" | "stop";
 export type RemoteFile = { name: string; size: number; mime: string; url: string; sha256: string };
 export type Incoming = {
   id: string;
   author: string;
   type: MessageType;
+  /** Untagged Buzz chat needs a local link before it can enter the thread. */
+  plain?: true;
   topic: string | null;
   text: string;
   files: RemoteFile[];
@@ -30,7 +32,6 @@ export type Incoming = {
 export type Profile = { name: string; picture: string | null };
 export type Member = { pubkey: string; role: string };
 
-const TYPES: readonly string[] = ["start", "say", "done", "stop"];
 const TIMEOUT_MS = 15_000;
 /** The relay pings every 30 s; silence for longer means a dead link, e.g. after sleep. */
 const SILENCE_MS = 75_000;
@@ -67,12 +68,16 @@ function parseFile(imeta: string[]): RemoteFile | null {
 }
 
 export function parseMessage(event: NostrEvent): Incoming | null {
-  const type = tag(event, "bb");
-  if (type === undefined || !TYPES.includes(type)) return null;
+  if (event.kind !== KIND.message || event.tags.filter(([key]) => key === "h").length !== 1) return null;
+  const markers = event.tags.filter(([key]) => key === "bb");
+  if (markers.length > 1) return null;
+  const type = markers.length === 0 ? "say" : markers[0]![1];
+  if (type !== "start" && type !== "say" && type !== "stop") return null;
   return {
     id: event.id,
     author: event.pubkey,
-    type: type as MessageType,
+    type,
+    ...(markers.length === 0 ? { plain: true as const } : {}),
     topic: tag(event, "bb-topic") ?? null,
     text: event.content,
     files: event.tags.filter((t) => t[0] === "imeta").flatMap((t) => parseFile(t.slice(1)) ?? []),

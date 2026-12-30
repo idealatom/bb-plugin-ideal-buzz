@@ -1,4 +1,4 @@
-// Two copies of the plugin talk through a real relay. Needs the key of a relay admin:
+// Local copies of the plugin talk through a real relay. Needs the key of a relay admin:
 //   BUZZ_LIVE_HOST=buzz.example.com BUZZ_LIVE_ADMIN_KEY=<hex> npx vitest run live.test.ts
 import { randomBytes } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -22,10 +22,11 @@ async function person(name: string, secretKey: string) {
     settings: { secretKey, displayName: name },
     sdk: {
       threads: {
+        events: { list: async () => [{ seq: 7, scope: { kind: "turn", turnId: "t1" } }] },
         get: async ({ threadId }: any) => makeThreadResponse({ id: threadId, projectId: "proj", environmentId: "env" }),
         spawn: async (args: any) => {
           spawned.push(args);
-          return makeThreadResponse({ id: `${name}-negotiator-${spawned.length}` });
+          return makeThreadResponse({ id: `${name}-work-${spawned.length}` });
         },
         send: async ({ threadId, input }: any) => {
           sent.push({ threadId, text: textOf(input) });
@@ -35,8 +36,6 @@ async function person(name: string, secretKey: string) {
         stop: async ({ threadId }: any) => void stopped.push(threadId),
         interactions: { list: async () => [] },
         output: async () => ({ output: null }),
-        getPluginMetadata: async ({ threadId }: any) =>
-          spawned[Number(threadId.split("-").at(-1)) - 1]?.pluginMetadata ?? {},
       },
     } as any,
   });
@@ -56,76 +55,194 @@ async function person(name: string, secretKey: string) {
     await service.done;
     await harness.lifecycle.dispose();
   };
-  return { rpc, tool, answer, spawned, sent, stopped, online, close };
+  const download = (id: string) => harness.behavior.fetchHttp("GET", `/file?message=${id}&index=0`);
+  return { rpc, tool, answer, spawned, sent, stopped, online, close, download };
 }
 const eventually = (check: () => void | Promise<void>) => vi.waitFor(check, { timeout: 15_000, interval: 50 });
 
-describe.skipIf(!host || !adminKey)("two people over a real relay", () => {
+describe.skipIf(!host || !adminKey)("people over a real relay", () => {
   let alice: Awaited<ReturnType<typeof person>>;
   let peter: Awaited<ReturnType<typeof person>>;
+  let rustam: Awaited<ReturnType<typeof person>>;
   const peterName = `Peter-${randomBytes(3).toString("hex")}`;
+  const rustamName = `Rustam-${randomBytes(3).toString("hex")}`;
 
   beforeAll(async () => {
     alice = await person("Alice", adminKey!);
     peter = await person(peterName, randomBytes(32).toString("hex"));
+    rustam = await person(rustamName, randomBytes(32).toString("hex"));
     await alice.rpc("join", { invite: host, name: "Alice" });
     await alice.online();
-    const [{ url }] = await Promise.all([alice.rpc("invite"), alice.rpc("invite")]);
-    await peter.rpc("join", { invite: url, name: peterName });
-    await peter.online();
+    const [first, second] = await Promise.all([alice.rpc("invite"), alice.rpc("invite")]);
+    await peter.rpc("join", { invite: first.url, name: peterName });
+    await rustam.rpc("join", { invite: second.url, name: rustamName });
+    await Promise.all([peter.online(), rustam.online()]);
     await eventually(async () => {
-      expect((await alice.rpc("state")).people.map((p: any) => p.name)).toContain(peterName);
+      expect((await alice.rpc("state")).people.map((p: any) => p.name)).toEqual(expect.arrayContaining([peterName, rustamName]));
       expect((await peter.rpc("state")).people.map((p: any) => p.name)).toContain("Alice");
     });
   });
   afterAll(async () => {
     await alice?.close();
     await peter?.close();
+    await rustam?.close();
   });
 
-  const invited = async (topic: string) => {
+  const invited = async (topic: string, recipient = peter) => {
     let found: any;
     await eventually(async () => {
-      found = (await peter.rpc("state")).conversations.find((c: any) => c.topic === topic);
+      found = (await recipient.rpc("state")).conversations.find((c: any) => c.topic === topic);
       expect(found?.status).toBe("invited");
     });
     return found;
   };
 
-  it("settles a topic, with a file, and reports to both sides", async () => {
+  it("keeps a conversation in the original thread and one visible project thread through review, release and feedback", async () => {
     const path = join(tmpdir(), "spec.md");
-    writeFileSync(path, "# API");
-    const started = await alice.tool("main", "buzz_start", {
-      to: peterName.toLowerCase(), topic: "API format", message: "JSON or XML?", notes: "secret budget", files: [path],
+    writeFileSync(path, "# Check canonical tags");
+    const started = await alice.tool("audit", "buzz_start", {
+      to: peterName.toLowerCase(), topic: "SEO audit", message: "Verify these findings", files: [path],
     });
-    expect(started).toMatchObject({ isError: false });
-    const conversation = await invited("API format");
+    expect(started.isError, started.text).toBe(false);
+    const { id } = await invited("SEO audit");
+    expect(started.text).toContain(id);
+    expect(await alice.rpc("receipts", { threadId: "audit" })).toMatchObject([
+      { conversationId: id, text: "Verify these findings", files: ["spec.md"], turnId: "t1", afterSeq: 7 },
+    ]);
     expect(peter.spawned).toHaveLength(0);
-
-    const { threadId } = await peter.rpc("accept", { id: conversation.id, projectId: "p2", rules: "Be brief" });
-    expect(threadId).toBe(`${peterName}-negotiator-1`);
+    const { threadId } = await peter.rpc("accept", { id, projectId: "p2", rules: "Ask before editing" });
+    expect(peter.spawned[0]).toMatchObject({ projectId: "p2", visibility: "visible", environment: { type: "project-default" } });
+    expect(peter.spawned[0].parentThreadId).toBeUndefined();
     const prompt = textOf(peter.spawned[0].input);
-    expect(prompt).toContain("JSON or XML?");
-    expect(prompt).toContain("Be brief");
-    expect(prompt).not.toContain("secret budget");
-    expect(readFileSync(/^\/.*spec\.md$/m.exec(prompt)![0], "utf8")).toBe("# API");
+    expect(prompt).toContain("Verify these findings");
+    expect(prompt).toContain("Ask before editing");
+    expect(prompt).toContain(id);
+    expect(readFileSync(/^\/.*spec\.md$/m.exec(prompt)![0], "utf8")).toBe("# Check canonical tags");
 
-    await peter.answer(threadId, "JSON");
-    await eventually(() => expect(alice.spawned).toHaveLength(1));
-    expect(alice.spawned[0]).toMatchObject({ parentThreadId: "main", parentNotifications: "off", environment: { type: "reuse" } });
-    expect(textOf(alice.spawned[0].input)).toContain("secret budget");
+    await peter.answer(threadId, "Private discussion with Peter");
+    await peter.tool(threadId, "buzz_send", { conversation: id, message: "Two issues confirmed" });
+    await eventually(() => expect(alice.sent.at(-1)).toMatchObject({ threadId: "audit", text: expect.stringContaining("Two issues confirmed") }));
+    await alice.answer("audit", "Private decision from Alice");
+    await alice.tool("audit", "buzz_send", { conversation: id, message: "Please fix the second one" });
+    await eventually(() => expect(peter.sent.at(-1)).toMatchObject({ threadId, text: expect.stringContaining("Please fix the second one") }));
+    await peter.tool(threadId, "buzz_send", { conversation: id, message: "Deployed, please retest" });
+    await eventually(() => expect(alice.sent.at(-1)?.text).toContain("Deployed, please retest"));
+    await alice.tool("audit", "buzz_send", { conversation: id, message: "Verified" });
+    await eventually(() => expect(peter.sent.at(-1)?.text).toContain("Verified"));
+    for (const side of [alice, peter]) {
+      const state = await side.rpc("state");
+      expect(state.conversations.find((c: { id: string }) => c.id === id)).toMatchObject({
+        status: "open", threadId: side === alice ? "audit" : threadId,
+      });
+      const { messages } = await side.rpc("messages", { id });
+      expect(messages.map((m: { text: string }) => m.text)).toEqual([
+        "Verify these findings", "Two issues confirmed", "Please fix the second one", "Deployed, please retest", "Verified",
+      ]);
+      expect(side.stopped).toHaveLength(0);
+    }
+    expect(alice.spawned).toHaveLength(0);
+    expect(peter.spawned).toHaveLength(1);
+    await peter.tool(threadId, "buzz_send", { conversation: id, message: "One more question" });
+    await eventually(() => expect(alice.sent.at(-1)?.text).toContain("One more question"));
+    await alice.rpc("stop", { id });
+  });
 
-    await alice.answer("Alice-negotiator-1", "Agreed, v1 only");
-    await eventually(() => expect(peter.sent.at(-1)?.text).toContain("Agreed, v1 only"));
-    expect(peter.sent.at(-1)?.threadId).toBe(threadId);
-
-    await peter.tool(threadId, "buzz_finish", { outcome: "JSON, v1" });
-    await eventually(() => expect(alice.sent.at(-1)).toMatchObject({ threadId: "main", text: expect.stringContaining("JSON, v1") }));
-    await eventually(async () => {
-      for (const side of [alice, peter])
-        expect((await side.rpc("state")).conversations.find((c: any) => c.id === conversation.id).status).toBe("closed");
+  it("returns a file to the original thread without putting file contents in either prompt", async () => {
+    const topic = "Look up an order";
+    const orders = join(tmpdir(), "orders.tsv");
+    const code = randomBytes(12).toString("hex");
+    const data = "unused\t00000000\n".repeat(131072) + `order-90001\t${code}\n`;
+    writeFileSync(orders, data);
+    const before = alice.spawned.length;
+    const started = await alice.tool("lookup", "buzz_start", {
+      to: peterName, topic, message: "Return order-90001 as a file", files: [orders],
     });
-    expect((await peter.tool(threadId, "buzz_finish", { outcome: "again" })).isError).toBe(true);
+    expect(started.isError, started.text).toBe(false);
+    const { id } = await invited(topic);
+    const { threadId } = await peter.rpc("accept", { id, projectId: "p2", rules: "Share the requested row only" });
+    const prompt = textOf(peter.spawned.at(-1).input);
+    expect(prompt.length).toBeLessThan(3000);
+    expect(prompt).not.toContain(code);
+    const received = readFileSync(/^\/.*orders\.tsv$/m.exec(prompt)![0], "utf8");
+    expect(received === data).toBe(true);
+
+    const report = join(tmpdir(), "отчёт.txt");
+    const row = /^order-90001\t.*$/m.exec(received)![0];
+    writeFileSync(report, row);
+    expect(await peter.tool(threadId, "buzz_send", {
+      conversation: id, message: "Found", files: [report],
+    })).toMatchObject({ isError: false });
+    expect(await peter.rpc("receipts", { threadId })).toMatchObject([
+      { conversationId: id, text: "Found", files: ["отчёт.txt"] },
+    ]);
+    await eventually(() => expect(alice.sent.at(-1)?.threadId).toBe("lookup"));
+    expect(alice.spawned).toHaveLength(before);
+    const outcome = alice.sent.at(-1)!.text;
+    expect(outcome).not.toContain(code);
+    expect(readFileSync(/^\/.*отчёт\.txt$/m.exec(outcome)![0], "utf8")).toBe(row);
+    const { messages } = await alice.rpc("messages", { id });
+    expect(messages).toMatchObject([
+      { type: "start" },
+      { type: "say", files: [{ name: "отчёт.txt", downloadable: true }] },
+    ]);
+    const download = await alice.download(messages[1].id);
+    expect(download.status).toBe(200);
+    expect(await download.text()).toBe(row);
+    await peter.rpc("stop", { id });
+  });
+
+  it("allows two threads with the same person and rejects a duplicate before acceptance", async () => {
+    const links = [];
+    for (const topic of ["Products", "Filters"]) {
+      const invite = { to: peterName, topic, message: "Check " + topic };
+      const [started, duplicate] = await Promise.all([
+        alice.tool(topic, "buzz_start", invite), alice.tool(topic, "buzz_start", { ...invite, topic: "Duplicate" }),
+      ]);
+      const { id } = await invited(topic);
+      expect(started.isError).toBe(false);
+      expect(duplicate).toMatchObject({ isError: true, text: expect.stringContaining(id) });
+      const { threadId } = await peter.rpc("accept", { id, projectId: "p2", rules: "Review only" });
+      links.push({ id, threadId });
+    }
+    const [first, second] = links;
+    await alice.tool("Filters", "buzz_send", { conversation: second.id, message: "Filter details" });
+    await eventually(() => expect(peter.sent.at(-1)).toMatchObject({
+      threadId: second.threadId, text: expect.stringContaining("Filter details"),
+    }));
+    expect((await peter.rpc("messages", { id: first.id })).messages).toHaveLength(1);
+    await alice.rpc("stop", { id: second.id });
+    await alice.tool("Products", "buzz_send", { conversation: first.id, message: "Product details" });
+    await eventually(() => expect(peter.sent.some((m) =>
+      m.threadId === first.threadId && m.text.includes("Product details"))).toBe(true));
+    await alice.rpc("stop", { id: first.id });
+  });
+
+  it("routes two peers independently in one thread even with the same topic", async () => {
+    const topic = "Catalog";
+    const contacts = [[peter, peterName], [rustam, rustamName]] as const;
+    const channels = await Promise.all(contacts.map(async ([peer, to]) => {
+      const start = await alice.tool("catalog", "buzz_start", { to, topic, message: `For ${to}` });
+      expect(start.isError, start.text).toBe(false);
+      const { id } = await invited(topic, peer);
+      const { threadId } = await peer.rpc("accept", { id, projectId: "p2", rules: "Review only" });
+      await peer.tool(threadId, "buzz_send", { conversation: id, message: `From ${to}` });
+      await eventually(() => expect(alice.sent).toContainEqual({
+        threadId: "catalog", text: expect.stringContaining(`From ${to}`),
+      }));
+      await alice.tool("catalog", "buzz_send", { conversation: id, message: `Reply to ${to}` });
+      await eventually(() => expect(peer.sent).toContainEqual({
+        threadId, text: expect.stringContaining(`Reply to ${to}`),
+      }));
+      return id;
+    }));
+    expect(channels[0]).not.toBe(channels[1]);
+    for (const [peer, name] of contacts) {
+      const links = (await peer.rpc("state")).conversations.filter((c: any) => c.topic === topic);
+      expect(links).toHaveLength(1);
+      const { messages } = await peer.rpc("messages", { id: links[0].id });
+      expect(messages.map((m: any) => m.text)).toEqual([`For ${name}`, `From ${name}`, `Reply to ${name}`]);
+      await alice.rpc("stop", { id: links[0].id });
+    }
   });
 
   it("stops for both", async () => {
@@ -135,7 +252,8 @@ describe.skipIf(!host || !adminKey)("two people over a real relay", () => {
     await alice.rpc("stop", { id });
     await eventually(async () =>
       expect((await peter.rpc("state")).conversations.find((c: any) => c.id === id).status).toBe("closed"));
-    expect(peter.stopped).toContain(threadId);
+    expect(peter.sent.at(-1)?.threadId).toBe(threadId);
+    expect(peter.stopped).toHaveLength(0);
   });
 
   it("lets an ordinary member start, and the other side decline", async () => {
@@ -148,18 +266,17 @@ describe.skipIf(!host || !adminKey)("two people over a real relay", () => {
       id = found.id;
     });
     await alice.rpc("stop", { id });
-    await eventually(() => expect(peter.sent.at(-1)).toMatchObject({ threadId: "p-main", text: expect.stringContaining("stopped") }));
+    await eventually(() => expect(peter.sent.at(-1)).toMatchObject({ threadId: "p-main", text: expect.stringContaining("disconnected") }));
   });
 
   it("delivers after a reconnect what was sent meanwhile", async () => {
     await alice.tool("main4", "buzz_start", { to: peterName, topic: "Offline", message: "Hi" });
     const { id } = await invited("Offline");
     const { threadId } = await peter.rpc("accept", { id, projectId: "p2", rules: "r" });
-    await peter.answer(threadId, "one");
-    await eventually(() => expect(textOf(alice.spawned.at(-1).input)).toContain("one"));
-    const negotiator = `Alice-negotiator-${alice.spawned.length}`;
+    await peter.tool(threadId, "buzz_send", { conversation: id, message: "Update before disconnect" });
+    await eventually(() => expect(alice.sent.at(-1)?.text).toContain("Update before disconnect"));
     const rejoined = peter.rpc("join", { invite: host, name: peterName });
-    await alice.answer(negotiator, "sent while away");
+    await alice.tool("main4", "buzz_send", { conversation: id, message: "sent while away" });
     await rejoined;
     await eventually(() => expect(peter.sent.at(-1)).toMatchObject({ threadId, text: expect.stringContaining("sent while away") }));
     expect(peter.sent.filter((m) => m.text.includes("sent while away"))).toHaveLength(1);

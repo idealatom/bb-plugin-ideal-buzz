@@ -5,9 +5,6 @@ const person = z.object({ pubkey: z.string(), name: z.string() });
 
 export type Person = z.infer<typeof person>;
 
-const question = z.object({ text: z.string(), options: z.array(z.string()) });
-export type Question = z.infer<typeof question>;
-
 const conversation = z.object({
   id: z.string(),
   peer: person,
@@ -15,16 +12,8 @@ const conversation = z.object({
   /** Who opened it: this bb ("out") or the other person ("in"). */
   direction: z.enum(["out", "in"]),
   status: z.enum(["invited", "open", "paused", "closed"]),
-  /** The thread of this bb's negotiator; null until it has something to answer. */
+  /** The local working thread. Incoming invitations have none before acceptance. */
   threadId: z.string().nullable(),
-  /** The thread that asked for the conversation and gets its result. */
-  parentThreadId: z.string().nullable(),
-  /** This side wrote last, so the other one has to answer. */
-  waiting: z.boolean(),
-  /** What the agent wants to know from its owner before it goes on. */
-  question: question.nullable(),
-  /** The agent cannot go on: it needs an approval in its thread, or its turn failed. */
-  trouble: z.enum(["approval", "failure"]).nullable(),
   messageCount: z.number(),
   updatedAt: z.number(),
 });
@@ -33,7 +22,7 @@ export type Conversation = z.infer<typeof conversation>;
 const message = z.object({
   id: z.string(),
   mine: z.boolean(),
-  type: z.enum(["start", "say", "done", "stop"]),
+  type: z.enum(["start", "say", "stop"]),
   text: z.string(),
   files: z.array(
     z.object({ name: z.string(), size: z.number(), downloadable: z.boolean() }),
@@ -41,6 +30,16 @@ const message = z.object({
   createdAt: z.number(),
 });
 export type Message = z.infer<typeof message>;
+
+const receipt = z.object({
+  id: z.string(),
+  conversationId: z.string(),
+  turnId: z.string(),
+  afterSeq: z.number(),
+  text: z.string(),
+  files: z.array(z.string()),
+});
+export type Receipt = z.infer<typeof receipt>;
 
 const id = z.object({ id: z.string() }).strict();
 const ok = z.object({ ok: z.literal(true) });
@@ -63,6 +62,11 @@ export type BuzzState = z.infer<typeof state>;
 export const rpcContract = {
   state: { input: z.null(), output: state, tags: () => ["buzz"] },
   messages: { input: id, output: z.object({ messages: z.array(message) }), tags: () => ["buzz"] },
+  receipts: {
+    input: z.object({ threadId: z.string() }).strict(),
+    output: z.array(receipt),
+    tags: () => ["buzz"],
+  },
   join: {
     input: z
       .object({ invite: z.string().trim().min(1), name: z.string().trim().min(1).max(60) })
@@ -77,5 +81,4 @@ export const rpcContract = {
   },
   stop: { input: id, output: ok },
   resume: { input: id, output: ok },
-  answer: { input: z.object({ id: z.string(), text: z.string().trim().min(1).max(8000) }).strict(), output: ok },
 } satisfies PluginRpcContract;

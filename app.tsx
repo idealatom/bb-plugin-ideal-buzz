@@ -29,10 +29,12 @@ import type {
   PluginNavPanelProps,
 } from "@get-bb/plugin-sdk/app";
 import { toast } from "sonner";
-import { rpcContract, type BuzzState, type Conversation, type Message, type Person, type Question } from "./contract";
+import { rpcContract, type BuzzState, type Conversation, type Message, type Person } from "./contract";
 import { headings } from "./prompts";
 import { Button } from "@/components/ui/button";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import {
+  DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Icon } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
@@ -90,7 +92,7 @@ function MyPicture({ state }: { state: BuzzState }) {
     if (file) toPicture(file).then(save).catch(fail);
   };
   return (
-    <div className="flex items-center gap-2">
+    <div className="flex flex-wrap items-center gap-2">
       <Avatar person={state.me} state={state} className="size-10 text-base" />
       <input ref={input} type="file" accept="image/*" className="hidden" onChange={choose} aria-label="Your picture" />
       <Button size="sm" variant="outline" onClick={() => input.current?.click()}>Choose picture</Button>
@@ -103,26 +105,67 @@ function MyPicture({ state }: { state: BuzzState }) {
 
 type Status = { text: string; icon: string; needsMe?: true };
 function statusOf(c: Conversation): Status {
-  if (c.status === "closed") return { text: "Finished", icon: "Check" };
+  if (c.status === "closed") return { text: "Disconnected", icon: "Check" };
   if (c.status === "invited") return { text: "Answer the invitation", icon: "MessageSquare", needsMe: true };
   if (c.status === "paused") return { text: "Paused: message limit reached", icon: "Pause", needsMe: true };
-  if (c.question) return { text: "Your agent has a question", icon: "MessageSquare", needsMe: true };
-  if (c.trouble) return { text: c.trouble === "failure" ? "Your agent failed" : "Your agent needs your approval", icon: "MessageSquare", needsMe: true };
-  if (c.waiting) return { text: `Waiting for ${c.peer.name}`, icon: "Clock" };
-  return { text: "Your agent is answering", icon: "Spinner" };
+  return { text: "Active", icon: "MessageSquare" };
 }
 
+type Filter = Conversation["status"];
 const FILTERS = {
-  All: () => true,
-  "For you": (c, status) => status.needsMe === true,
-  Running: (c, status) => c.status !== "closed" && !status.needsMe,
-  Finished: (c) => c.status === "closed",
-} satisfies Record<string, (c: Conversation, status: Status) => boolean>;
-type Filter = keyof typeof FILTERS;
+  invited: "Invitations",
+  paused: "Paused",
+  open: "Active",
+  closed: "Disconnected",
+} satisfies Record<Filter, string>;
+
+function ConversationFilter({ conversations, selected, onChange }: {
+  conversations: Conversation[];
+  selected: Filter[];
+  onChange: (filters: Filter[]) => void;
+}) {
+  const statuses = Object.keys(FILTERS) as Filter[];
+  const all = selected.length === 0;
+  const toggle = (status: Filter) => {
+    const next = selected.includes(status) ? selected.filter((s) => s !== status) : [...selected, status];
+    onChange(next.length === statuses.length ? [] : next);
+  };
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button
+          variant="ghost" size="icon" aria-label="Filter conversations"
+          className={cn("size-6", all ? "text-muted-foreground" : "bg-state-active text-foreground")}
+        >
+          <svg aria-hidden="true" className="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round">
+            <path d="M3 4h18l-7 9v5l-4 2v-7z" />
+          </svg>
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-48" mobileTitle="Filter conversations">
+        <DropdownMenuCheckboxItem checked={all} onCheckedChange={() => onChange([])} onSelect={(e) => e.preventDefault()}>
+          All <span className="ml-auto text-muted-foreground">{conversations.length}</span>
+        </DropdownMenuCheckboxItem>
+        <DropdownMenuSeparator />
+        {statuses.map((status) => (
+          <DropdownMenuCheckboxItem
+            key={status}
+            checked={selected.includes(status)}
+            onCheckedChange={() => toggle(status)}
+            onSelect={(e) => e.preventDefault()}
+          >
+            {FILTERS[status]}
+            <span className="ml-auto text-muted-foreground">{conversations.filter((c) => c.status === status).length}</span>
+          </DropdownMenuCheckboxItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
 
 function StatusMark({ status }: { status: Status }) {
   if (status.needsMe) return <span className="mx-0.5 size-2 shrink-0 rounded-full" style={{ backgroundColor: "var(--attention)" }} />;
-  return <Icon name={status.icon} className={cn("size-3 shrink-0", status.icon === "Spinner" && "animate-spin")} />;
+  return <Icon name={status.icon} className="size-3 shrink-0" />;
 }
 
 function StatusLine({ status }: { status: Status }) {
@@ -181,7 +224,7 @@ function Transcript({ conversation, state, className }: { conversation: Conversa
         <Bubble
           key={message.id}
           message={message}
-          author={message.mine ? "My agent" : `${peer.name}'s agent`}
+          author={message.mine ? "My agent" : peer.name}
           avatar={<Avatar person={message.mine ? state.me : peer} state={state} className="size-5" />}
         />
       ))}
@@ -190,7 +233,7 @@ function Transcript({ conversation, state, className }: { conversation: Conversa
   );
 }
 
-const NOTE: Partial<Record<Message["type"], string>> = { done: "Outcome", stop: "Stopped" };
+const NOTE: Partial<Record<Message["type"], string>> = { stop: "Disconnected" };
 
 function Bubble({ message, author, avatar }: { message: Message; author: string; avatar: ReactNode }) {
   const pluginId = experimental_usePluginId();
@@ -254,59 +297,23 @@ function Bubble({ message, author, avatar }: { message: Message; author: string;
   );
 }
 
-/** The agent's question to its owner, with ready answers and a field for another one. */
-function QuestionForm({ id, question }: { id: string; question: Question }) {
-  const rpc = useRpc<typeof rpcContract>();
-  const [own, setOwn] = useState("");
-  const [pending, setPending] = useState(false);
-  const answer = async (text: string) => {
-    setPending(true);
-    try {
-      await rpc.call("answer", { id, text });
-    } catch (error) {
-      toast.error(errorText(error));
-      setPending(false);
-    }
-  };
-  const submit = (event: FormEvent) => {
-    event.preventDefault();
-    void answer(own);
-  };
-  return (
-    <div className="space-y-2 p-3 text-sm text-foreground">
-      <div className="max-h-60 overflow-y-auto"><Markdown content={question.text} /></div>
-      {question.options.length > 0 && (
-        <div className="flex flex-wrap gap-2">
-          {question.options.map((option) => (
-            <Button key={option} size="sm" variant="outline" disabled={pending} onClick={() => answer(option)}>{option}</Button>
-          ))}
-        </div>
-      )}
-      <form onSubmit={submit} className="flex gap-2">
-        <Input value={own} onChange={(event) => setOwn(event.target.value)} placeholder="Your answer" aria-label="Your answer" />
-        <Button type="submit" size="sm" disabled={pending || !own.trim()}>Answer</Button>
-      </form>
-    </div>
-  );
-}
-
 /** `here` is the thread the buttons are shown in, if any. */
 function Actions({ conversation, here }: { conversation: Conversation; here?: string }) {
   const rpc = useRpc<typeof rpcContract>();
   const navigate = useBbNavigate();
-  const { id, status, threadId, trouble } = conversation;
+  const { id, status, threadId } = conversation;
   const run = (method: "stop" | "resume") => () =>
     rpc.call(method, { id }).catch((error: unknown) => toast.error(errorText(error)));
   return (
     <div className="flex flex-wrap gap-2">
       {status === "paused" && <Button size="sm" onClick={run("resume")}>Continue</Button>}
       {threadId && threadId !== here && (
-        <Button size="sm" variant={trouble ? "default" : "outline"} onClick={() => navigate.toThread(threadId)}>
-          {trouble ? "Open my agent" : "See how my agent works"}
+        <Button size="sm" variant="outline" onClick={() => navigate.toThread(threadId)}>
+          Open thread
         </Button>
       )}
       {(status === "open" || status === "paused") && (
-        <Button size="sm" variant="outline" onClick={run("stop")}>Stop</Button>
+        <Button size="sm" variant="outline" onClick={run("stop")}>Disconnect</Button>
       )}
     </div>
   );
@@ -331,8 +338,7 @@ function JoinForm({ name, error }: { name: string; error: string | null }) {
   return (
     <form onSubmit={submit} className="mx-auto mt-10 w-full max-w-sm space-y-4">
       <p className="text-sm text-muted-foreground">
-        Paste the invite link you were sent. Your agent can then talk to the agents of the people on
-        that server.
+        Paste the invite link to connect with people on this server.
       </p>
       <label className="block space-y-1 text-sm">
         <span>Invite link</span>
@@ -351,6 +357,7 @@ function JoinForm({ name, error }: { name: string; error: string | null }) {
 function InvitationForm({ conversation, defaultRules }: { conversation: Conversation; defaultRules: string }) {
   const rpc = useRpc<typeof rpcContract>();
   const sdk = useSdk();
+  const navigate = useBbNavigate();
   const [projects, setProjects] = useState<{ id: string; name: string }[]>([]);
   const [projectId, setProjectId] = useState("");
   const [rules, setRules] = useState(defaultRules);
@@ -365,7 +372,8 @@ function InvitationForm({ conversation, defaultRules }: { conversation: Conversa
     event.preventDefault();
     setPending(true);
     try {
-      await rpc.call("accept", { id: conversation.id, projectId, rules });
+      const { threadId } = await rpc.call("accept", { id: conversation.id, projectId, rules });
+      navigate.toThread(threadId);
     } catch (error) {
       toast.error(errorText(error));
       setPending(false);
@@ -376,7 +384,7 @@ function InvitationForm({ conversation, defaultRules }: { conversation: Conversa
   return (
     <form onSubmit={accept} className="space-y-3 border-t border-border p-4 text-sm">
       <label className="block space-y-1">
-        <span>Project your agent works in</span>
+        <span>Project for the new thread</span>
         <select
           value={projectId}
           onChange={(event) => setProjectId(event.target.value)}
@@ -398,8 +406,9 @@ function InvitationForm({ conversation, defaultRules }: { conversation: Conversa
           className="w-full rounded-md border border-input bg-background px-3 py-2"
         />
       </label>
-      <div className="flex gap-2">
-        <Button type="submit" disabled={pending}>Let my agent answer</Button>
+      <p className="text-xs text-muted-foreground">Your agent can send messages and files. Normal replies in your thread stay private.</p>
+      <div className="flex flex-wrap gap-2">
+        <Button type="submit" disabled={pending}>Accept and open thread</Button>
         <Button type="button" variant="outline" disabled={pending} onClick={decline}>Decline</Button>
       </div>
     </form>
@@ -429,26 +438,77 @@ function ConversationView({ conversation, state, here, titled = true }: {
         <Actions conversation={conversation} here={here} />
       </header>
       <Transcript key={conversation.id} conversation={conversation} state={state} className="min-h-0 flex-1 p-4" />
-      {/* In a thread the line above the composer asks it. */}
-      {!here && conversation.question && (
-        <div className="border-t border-border"><QuestionForm id={conversation.id} question={conversation.question} /></div>
-      )}
     </>
+  );
+}
+
+const MIN_WIDTH = 248;
+const DEFAULT_WIDTH = 288;
+const MAX_WIDTH = 520;
+const MIN_DETAIL_WIDTH = 320;
+
+function BuzzPanels({ children: [sidebar, detail] }: { children: [ReactNode, ReactNode] }) {
+  const container = useRef<HTMLDivElement>(null);
+  const [width, setWidth] = useState(DEFAULT_WIDTH);
+  const [max, setMax] = useState(MAX_WIDTH);
+  useEffect(() => {
+    const observer = new ResizeObserver(([entry]) => {
+      setMax(Math.min(MAX_WIDTH, Math.floor(entry!.contentRect.width) - MIN_DETAIL_WIDTH));
+    });
+    observer.observe(container.current!);
+    return () => observer.disconnect();
+  }, []);
+  const split = max >= MIN_WIDTH;
+  const size = Math.min(max, width);
+  const resize = (value: number) => setWidth(Math.max(MIN_WIDTH, Math.min(max, value)));
+  return (
+    <div ref={container} className={cn("flex h-full min-h-0", !split && "flex-col")}>
+      <div
+        style={split ? { width: size } : undefined}
+        className={cn(
+          "flex shrink-0 flex-col gap-4 overflow-y-auto border-border p-3 wrap-anywhere",
+          split ? "border-r" : "max-h-[45%] border-b",
+        )}
+      >
+        {sidebar}
+      </div>
+      {split && (
+        <div
+          role="separator" tabIndex={0} aria-label="Conversation list width" aria-orientation="vertical"
+          aria-valuemin={MIN_WIDTH} aria-valuemax={max} aria-valuenow={size}
+          className="relative z-10 -mx-1 w-2 shrink-0 cursor-col-resize touch-none select-none hover:bg-state-hover focus-visible:bg-state-active active:bg-state-active"
+          onPointerDown={(e) => {
+            if (e.button !== 0) return;
+            e.preventDefault();
+            e.currentTarget.setPointerCapture(e.pointerId);
+          }}
+          onPointerMove={(e) => {
+            if (e.currentTarget.hasPointerCapture(e.pointerId)) resize(e.clientX - container.current!.getBoundingClientRect().left);
+          }}
+          onKeyDown={(e) => {
+            if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+            e.preventDefault();
+            resize(size + (e.key === "ArrowLeft" ? -16 : 16));
+          }}
+          onDoubleClick={() => setWidth(DEFAULT_WIDTH)}
+        />
+      )}
+      {detail}
+    </div>
   );
 }
 
 function BuzzPage({ subPath }: PluginNavPanelProps) {
   const { rpc, state, error } = useBuzz();
   const navigate = useBbNavigate();
-  const [filter, setFilter] = useState<Filter>("All");
+  const [filters, setFilters] = useState<Filter[]>([]);
   if (!state) return <Notice>{error ?? "Loading…"}</Notice>;
   if (!state.host) return <JoinForm name={state.me.name} error={state.error} />;
   const selected = state.conversations.find((c) => c.id === subPath);
   const listed = state.conversations
     .map((conversation) => ({ conversation, status: statusOf(conversation) }))
     .sort((a, b) => Number(b.status.needsMe ?? false) - Number(a.status.needsMe ?? false));
-  const matching = (name: Filter) => listed.filter((item) => FILTERS[name](item.conversation, item.status));
-  const shown = matching(filter);
+  const shown = listed.filter(({ conversation }) => !filters.length || filters.includes(conversation.status));
   const invite = async () => {
     try {
       const { url } = await rpc.call("invite");
@@ -460,8 +520,8 @@ function BuzzPage({ subPath }: PluginNavPanelProps) {
     }
   };
   return (
-    <div className="flex h-full min-h-0 flex-col md:flex-row">
-      <div className="flex max-h-[45%] shrink-0 flex-col gap-4 overflow-y-auto border-b border-border p-3 md:max-h-none md:w-72 md:border-b-0 md:border-r">
+    <BuzzPanels>
+      <>
         <section className="space-y-1 text-sm">
           <p>{state.host}</p>
           <p className={cn("text-xs", state.error ? "text-destructive" : "text-muted-foreground")}>
@@ -481,25 +541,14 @@ function BuzzPage({ subPath }: PluginNavPanelProps) {
           {state.canInvite && <Button size="sm" variant="outline" onClick={invite}>Copy invite link</Button>}
         </section>
         <section className="space-y-1 text-sm">
-          <h2 className="text-xs text-muted-foreground">Conversations</h2>
-          {listed.length > 0 && (
-            <div role="group" aria-label="Filter conversations" className="flex flex-wrap gap-1 pb-1">
-              {(Object.keys(FILTERS) as Filter[]).map((name) => (
-                <button
-                  key={name}
-                  type="button"
-                  aria-pressed={name === filter}
-                  onClick={() => setFilter(name)}
-                  className={cn(
-                    "cursor-pointer rounded-md px-1.5 py-0.5 text-xs hover:bg-state-hover",
-                    name === filter ? "bg-state-active text-foreground" : "text-muted-foreground",
-                  )}
-                >
-                  {name} {matching(name).length}
-                </button>
-              ))}
-            </div>
-          )}
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-xs text-muted-foreground">
+              Conversations {filters.length > 0 && `· ${shown.length} / ${listed.length}`}
+            </h2>
+            {listed.length > 0 && (
+              <ConversationFilter conversations={state.conversations} selected={filters} onChange={setFilters} />
+            )}
+          </div>
           {listed.length > 0 && shown.length === 0 && <p className="px-2 text-muted-foreground">Nothing here</p>}
           {shown.map(({ conversation: c }) => (
             <ConversationItem
@@ -513,12 +562,12 @@ function BuzzPage({ subPath }: PluginNavPanelProps) {
           {state.conversations.length === 0 && (
             <p className="text-muted-foreground">
               {state.people[0]
-                ? `Ask your agent in any thread, for example: “Settle the API format with ${state.people[0].name} over Buzz”.`
-                : "Invite someone first. Then ask your agent in any thread to settle something with them."}
+                ? `In a thread, ask your agent to contact ${state.people[0].name} over Buzz.`
+                : "Invite someone, then ask your agent to contact them."}
             </p>
           )}
         </section>
-      </div>
+      </>
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         {selected ? (
           <>
@@ -531,13 +580,13 @@ function BuzzPage({ subPath }: PluginNavPanelProps) {
           <Notice>Choose a conversation to read it.</Notice>
         )}
       </div>
-    </div>
+    </BuzzPanels>
   );
 }
 
-/** Every conversation a thread asked for or holds, the newest first. */
+/** Conversations linked to this thread, newest first. */
 const ofThread = (state: BuzzState | null, threadId: string) =>
-  state?.conversations.filter((c) => c.threadId === threadId || c.parentThreadId === threadId) ?? [];
+  state?.conversations.filter((c) => c.threadId === threadId) ?? [];
 
 /** The conversation in the thread's side panel; its target is the id of the one to show. */
 const THREAD_TAB = {
@@ -557,7 +606,7 @@ function ThreadTab({ threadId }: ExperimentalThreadTabProps) {
   if (!state) return <Notice>{error ?? "Loading…"}</Notice>;
   const here = ofThread(state, threadId);
   const selected = here.find((c) => c.id === chosen) ?? here[0];
-  if (!selected) return <Notice>This thread has no Buzz conversation.</Notice>;
+  if (!selected) return <Notice>This thread has no Buzz conversations.</Notice>;
   return (
     <div className="flex h-full min-h-0 flex-col">
       {here.length > 1 && (
@@ -646,11 +695,9 @@ function RunningConversations() {
               onClick={() => rpc.call("stop", { id: c.id }).catch((error: unknown) => toast.error(errorText(error)))}
               className="flex min-h-6 shrink-0 cursor-pointer items-center gap-1 rounded px-2 py-1 hover:bg-state-hover hover:text-foreground"
             >
-              <Icon name="Square" className="size-3" />
-              Stop
+              Disconnect
             </button>
           </div>
-          {c.question && <QuestionForm id={c.id} question={c.question} />}
         </section>
       ))}
     </>
@@ -688,24 +735,69 @@ const AUTHOR_STYLE = `
   ${ROW} [data-markdown-preview] > p:first-child { display: none; }
 `;
 
-/** Says who really wrote a message that the plugin put into a thread. */
-function MessageAuthor({ message }: ExperimentalMessageMetadataProps) {
+/** Receipts are UI metadata, never additional messages or model turns. */
+function BuzzMetadata({ message }: ExperimentalMessageMetadataProps) {
   const { state } = useBuzz();
   const here = ofThread(state, message.threadId);
-  const { items } = useConversationOutline(message.threadId, "user", { enabled: here.length > 0 });
-  const preview = items.find((item) => item.id === message.id)?.preview;
-  if (!state || !preview?.startsWith("Buzz · ")) return null;
-  for (const { peer, topic } of here) {
-    const { finished, stopped, finishedByMe, said } = headings(peer.name, topic);
-    // The preview is cut at 200 characters, and `said` begins like `finished`.
-    const heading = [finished, stopped, finishedByMe, said].find((text) =>
-      preview.startsWith(text.replace(/\s+/g, " ").slice(0, 190)),
+  const enabled = here.length > 0;
+  const { items, status } = useConversationOutline(message.threadId, message.role, { enabled });
+  const { data } = useRpcQuery({
+    contract: rpcContract, method: "receipts", input: { threadId: message.threadId },
+    enabled: enabled && message.role === "assistant",
+  });
+  const panel = useAppPanel();
+  if (!state || !enabled) return null;
+  const index = items.findIndex((item) => item.id === message.id);
+  if (index < 0) return null;
+  if (message.role === "assistant") {
+    if (!data?.length || !message.turnId || status !== "ready") return null;
+    const previous = items[index - 1]?.messageSeq ?? 0;
+    const sent = data.filter((r) =>
+      r.turnId === message.turnId && r.afterSeq >= previous && r.afterSeq < message.messageSeq);
+    if (!sent.length) return null;
+    return (
+      <span className="flex w-full min-w-0 max-w-lg flex-col gap-1.5 py-1">
+        {sent.map((receipt) => {
+          const conversation = here.find((c) => c.id === receipt.conversationId);
+          if (!conversation) return null;
+          return (
+            <button
+              key={receipt.id}
+              type="button"
+              onClick={() => panel.openTab({ tab: THREAD_TAB, target: conversation.id })}
+              className="flex min-w-0 cursor-pointer flex-col gap-1 rounded-lg border border-border bg-surface-raised-solid px-3 py-2 text-left text-xs text-foreground hover:bg-state-hover"
+            >
+              <span className="flex w-full min-w-0 items-center gap-1.5 font-medium">
+                <Avatar person={conversation.peer} state={state} className="size-4" />
+                <span className="truncate">Buzz → {conversation.peer.name}</span>
+                <Icon name="Check" className="ml-auto size-3 shrink-0 text-muted-foreground" />
+              </span>
+              <span className="line-clamp-2 whitespace-normal wrap-anywhere">{receipt.text}</span>
+              {receipt.files.length > 0 && (
+                <span className="flex max-w-full items-center gap-1 text-muted-foreground">
+                  <Icon name="Paperclip" className="size-3 shrink-0" />
+                  <span className="truncate">{receipt.files.join(" · ")}</span>
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </span>
     );
+  }
+  const preview = items[index]!.preview;
+  if (!preview.startsWith("Buzz · ")) return null;
+  for (const { peer, topic } of here) {
+    const { stopped, said } = headings(peer.name, topic);
+    const heading = [stopped, said].find((text) => {
+      const label = text.replace(/\s+/g, " ");
+      return preview === label || preview.startsWith(`${label} `.slice(0, 190));
+    });
     if (!heading) continue;
     return (
       <span {...{ [AUTHOR]: "" }} className="flex items-center gap-1.5 text-xs text-muted-foreground">
-        <Avatar person={heading === finishedByMe ? state.me : peer} state={state} className="size-5" />
-        {heading.slice("Buzz · ".length)}
+        <Avatar person={peer} state={state} className="size-5" />
+        Buzz ← {heading.slice("Buzz · ".length)}
       </span>
     );
   }
@@ -722,12 +814,11 @@ function Background() {
   useEffect(() => {
     if (!state) return;
     const next = new Set<string>();
-    for (const c of state.conversations.filter(isLive))
-      for (const threadId of [c.threadId, c.parentThreadId]) {
-        if (!threadId || next.has(threadId)) continue;
-        next.add(threadId);
-        setRowStatus?.(threadId, { icon: "MessageSquare", label: `Buzz: ${c.peer.name}` });
-      }
+    for (const c of state.conversations.filter(isLive)) {
+      if (!c.threadId || next.has(c.threadId)) continue;
+      next.add(c.threadId);
+      setRowStatus?.(c.threadId, { icon: "MessageSquare", label: `Buzz: ${c.peer.name}` });
+    }
     for (const threadId of marked.current) if (!next.has(threadId)) setRowStatus?.(threadId, null);
     marked.current = next;
   }, [state]);
@@ -766,7 +857,7 @@ export default definePluginApp((app) => {
       return () => style.remove();
     },
   });
-  app.slots.experimental_messageMetadata({ id: "author", component: MessageAuthor });
+  app.slots.experimental_messageMetadata({ id: "author", component: BuzzMetadata });
   app.slots.experimental_appOverlay({ id: "background", component: Background });
   app.slots.navPanel({
     id: "buzz",

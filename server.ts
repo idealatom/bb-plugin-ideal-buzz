@@ -6,9 +6,9 @@ import { Readable } from "node:stream";
 import { createReadStream } from "node:fs";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
-import { BuzzClient, parseInvite, parsePicture, type Incoming, type Member, type Profile, type RemoteFile } from "./buzz.js";
-import { rpcContract, type Conversation, type Question } from "./contract.js";
-import { DEFAULT_RULES, fence, headings, negotiatorPrompt, ownerAnswer, type Part, type PromptMessage } from "./prompts.js";
+import { BuzzClient, parseInvite, parsePicture, type Incoming, type Member, type Profile } from "./buzz.js";
+import { rpcContract, type Conversation } from "./contract.js";
+import { DEFAULT_RULES, conversationPrompt, type Part, type PromptMessage } from "./prompts.js";
 import { Store, type ConversationRow, type MessageRow } from "./store.js";
 
 export { rpcContract };
@@ -28,14 +28,14 @@ export default async function plugin(bb: BbPluginApi) {
     rules: {
       type: "string",
       label: "Rules for your agent",
-      description: "How your agent answers other people's agents. You can adjust them when you accept a conversation.",
+      description: "How your agent handles Buzz requests. You can adjust these rules when accepting an invitation.",
       experimental_multiline: true,
       default: DEFAULT_RULES,
     },
     messageLimit: {
       type: "number",
       label: "Messages before a pause",
-      description: "After this many messages your agent waits until you let it go on. 0 means no limit.",
+      description: "After this many updates, Buzz pauses sharing until you resume it. 0 means no limit.",
       experimental_schema: z.number().int().min(0),
       default: 10,
     },
@@ -58,9 +58,6 @@ export default async function plugin(bb: BbPluginApi) {
   let me = "";
   let wake = () => {};
 
-  /** Files the agents attached, waiting for the message they go with. */
-  const attachments = new Map<string, RemoteFile[]>();
-
   const changed = () => bb.rpc.experimental_invalidate(["buzz"]);
   const nameOf = (pubkey: string) => profiles.get(pubkey)?.name ?? `${pubkey.slice(0, 8)}…`;
   const online = () => {
@@ -75,10 +72,6 @@ export default async function plugin(bb: BbPluginApi) {
     const row = store.conversation(id);
     if (!row) throw new Error("There is no such conversation");
     return row;
-  };
-  const limitReached = async (row: ConversationRow) => {
-    const { messageLimit } = await settings.get();
-    return messageLimit > 0 && row.sent >= messageLimit;
   };
   const reconnect = () => {
     client?.close();
@@ -98,14 +91,11 @@ export default async function plugin(bb: BbPluginApi) {
       mentions: [],
       ...(hidden ? { visibility: "agent-only" as const } : {}),
     }));
-  const send = (threadId: string, parts: Part[]) =>
-    bb.sdk.threads.send({ threadId, mode: "auto", input: toInput(parts) });
-  /** Tells the user about a conversation that no thread of theirs reports on. */
   const notify = (id: string, message: string) => bb.realtime.publish("notice", { id, message });
-  const TELL_USER: Part = { text: "This Buzz conversation is over. Tell the user the outcome.", hidden: true };
 
   /** Saves attached files where the agent can open them and returns lines that name them. */
   async function fetchFiles(row: MessageRow): Promise<string[]> {
+    if (!row.files.length) return [];
     const directory = join(await bb.storage.experimental_directory(), row.conversation_id);
     await mkdir(directory, { recursive: true });
     const lines: string[] = [];
@@ -124,135 +114,51 @@ export default async function plugin(bb: BbPluginApi) {
     return lines;
   }
 
-  async function startNegotiator(row: ConversationRow, messages: PromptMessage[]): Promise<void> {
-    const parent = row.parent_thread_id
-      ? await bb.sdk.threads.get({ threadId: row.parent_thread_id })
-      : null;
-    const projectId = parent?.projectId ?? row.project_id;
-    if (!projectId) throw new Error("The conversation has no project to work in");
-    const opening = store.messages(row.id).find((m) => m.type === "start" && m.author === me);
-    const thread = await bb.sdk.threads.spawn({
-      projectId,
-      title: `${nameOf(row.peer)}: ${row.topic}`,
-      environment: parent?.environmentId
-        ? { type: "reuse", environmentId: parent.environmentId }
-        : { type: "project-default" },
-      // The result reaches the parent through buzz_finish; single turns must not wake it.
-      ...(parent ? { parentThreadId: parent.id, providerId: parent.providerId, parentNotifications: "off" } : {}),
-      // The user follows the conversation in the Buzz panel; this is only the agent behind it.
-      visibility: "hidden",
-      pluginMetadata: { conversationId: row.id },
-      input: toInput(negotiatorPrompt({
-        me: (await settings.get()).displayName,
-        peer: nameOf(row.peer),
-        topic: row.topic,
-        rules: row.rules,
-        notes: row.notes,
-        opening: opening?.text ?? null,
-        messages,
-      })),
-    });
-    store.update(row.id, { thread_id: thread.id, busy: 1 });
-  }
-
-  /** Hands everything new in one conversation to this bb's side. */
-  async function deliver(id: string): Promise<void> {
-    const row = existing(id);
-    const fresh = store.messages(id).filter((m) => !m.handled);
-    if (fresh.length === 0 || row.status === "invited" || row.status === "closed") return;
-    const ending = fresh.find((m) => m.type === "done" || m.type === "stop");
-    // One message at a time: the rest follows when the agent has ended its turn.
-    if (!ending && (row.busy || row.question)) return;
-    if (!ending && (await limitReached(row))) {
-      store.update(id, { status: "paused" });
-      return;
-    }
+  async function incomingInput(row: ConversationRow, batch: MessageRow[]) {
     const messages: PromptMessage[] = [];
-    for (const m of fresh) messages.push({ type: m.type, text: m.text, files: await fetchFiles(m) });
-
-    if (ending) {
-      if (row.parent_thread_id)
-        await send(row.parent_thread_id, [...fence(nameOf(row.peer), row.topic, messages), TELL_USER]);
-      else notify(id, `${nameOf(row.peer)} ${ending.type === "done" ? "finished" : "stopped"}: ${row.topic}`);
-      close(id);
-      await dismiss(row.thread_id);
-    } else if (row.thread_id) {
-      await send(row.thread_id, fence(nameOf(row.peer), row.topic, messages));
-      store.update(id, { busy: 1 });
-    } else await startNegotiator(row, messages);
-    store.markHandled(fresh.map((m) => m.id));
+    for (const m of batch) messages.push({ type: m.type, text: m.text, files: await fetchFiles(m) });
+    return toInput(conversationPrompt(row.id, nameOf(row.peer), row.topic, row.rules, messages));
   }
 
-  function close(id: string): void {
-    store.update(id, { status: "closed", busy: 0, question: null });
-    attachments.delete(id);
-  }
-  /** Puts away the agent of a conversation that is over. */
-  async function dismiss(threadId: string | null): Promise<void> {
-    if (!threadId) return;
-    await bb.sdk.threads.archive({ threadId });
-    await bb.sdk.threads.stop({ threadId });
-  }
-
-  /** Sends what the agent ended its turn with, then hands it what arrived meanwhile. */
-  async function reply(id: string, answer: string | null): Promise<void> {
+  // A peer can add work to the local thread, never steer its current turn or control its lifetime.
+  async function deliver(id: string) {
     const row = existing(id);
-    if (!row.busy || !row.thread_id) return;
-    if (row.question) {
-      store.update(id, { busy: 0 });
-      notify(id, `Your agent has a question: ${row.topic}`);
-      return;
-    }
-    // Another plugin's form can stay open after the turn; its answer starts another one.
-    const questions = await bb.sdk.threads.interactions.list({ threadId: row.thread_id });
-    if (questions.some((question) => question.status === "pending")) return;
-    if (!answer?.trim()) throw new Error(`Your agent wrote no answer in "${row.topic}"`);
-    await post(id, "say", answer, attachments.get(id));
-    attachments.delete(id);
-    store.update(id, { busy: 0, sent: row.sent + 1 });
-    await deliver(id);
-  }
-  bb.events.on("thread.idle", ({ thread, lastAssistantText }) => {
-    const row = store.conversationOfThread(thread.id);
-    if (!row) return;
-    // An agent that finished the conversation itself still had its turn to end.
-    if (row.status === "closed") void enqueue(row.id, () => dismiss(thread.archivedAt ? null : thread.id));
-    else void enqueue(row.id, () => reply(row.id, lastAssistantText));
-  });
-  const troubled = (threadId: string, what: string) => {
-    const row = store.conversationOfThread(threadId);
-    if (!row?.busy) return;
-    notify(row.id, `Your agent ${what}: ${row.topic}`);
-    changed();
-  };
-  bb.events.on("interaction.pending", ({ thread }) => troubled(thread.id, "needs your approval"));
-  bb.events.on("thread.failed", ({ thread }) => troubled(thread.id, "failed"));
-  /** Sends the answers that were ready while this bb was offline. */
-  async function catchUp(row: ConversationRow): Promise<void> {
-    if (!row.busy || !row.thread_id) return;
-    const thread = await bb.sdk.threads.get({ threadId: row.thread_id });
-    if (thread.status !== "idle") return;
-    await reply(row.id, (await bb.sdk.threads.output({ threadId: thread.id })).output);
+    if (!row.work_thread_id || row.status === "closed" || row.status === "invited") return;
+    const fresh = store.messages(id, true);
+    if (!fresh.length) return;
+    const ended = fresh.some((m) => m.type === "stop");
+    if (row.status === "paused" && !ended) return;
+    await bb.sdk.threads.send({
+      threadId: row.work_thread_id,
+      mode: "queue-if-active",
+      input: await incomingInput(row, fresh),
+    });
+    store.markHandled(fresh.map((m) => m.id));
+    if (ended) store.update(id, { status: "closed" });
   }
 
-  const queues = new Map<string, Promise<void>>();
-  /** One step at a time per conversation, so that messages keep their order. */
-  function enqueue(id: string, step: () => Promise<void>): Promise<void> {
-    const next = (queues.get(id) ?? Promise.resolve())
-      .then(step)
-      .catch((error: unknown) => {
-        connectionError = (error as Error).message;
-        bb.log.error(connectionError);
-      })
-      .finally(changed);
+  const queues = new Map<string, Promise<unknown>>();
+  /** Serialize by conversation, or by thread and peer before a channel exists. */
+  async function inOrder<T>(id: string, step: () => Promise<T>): Promise<T> {
+    const next = (queues.get(id) ?? Promise.resolve()).then(step, step);
     queues.set(id, next);
-    return next;
+    try {
+      return await next;
+    } finally {
+      if (queues.get(id) === next) queues.delete(id);
+      changed();
+    }
   }
-  const pump = (id: string) => enqueue(id, () => deliver(id));
+  function report(error: unknown) {
+    connectionError = error instanceof Error ? error.message : String(error);
+    bb.log.error(connectionError);
+    changed();
+  }
 
   // ---- Receiving ----
 
   async function receive(channel: string, messages: Incoming[]): Promise<void> {
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(channel)) throw new Error("Invalid Buzz conversation ID");
     if (!store.conversation(channel)) {
       const start = messages.find((m) => m.type === "start");
       // Without a start by someone else, this identity began the conversation in another bb.
@@ -265,28 +171,31 @@ export default async function plugin(bb: BbPluginApi) {
         direction: "in",
         status: "invited",
         rules: (await settings.get()).rules,
-        notes: "",
-        project_id: null,
-        parent_thread_id: null,
-        thread_id: null,
+        work_thread_id: null,
+        plain_since: null,
         sent: 0,
         created_at: start.createdAt,
-        busy: 0,
-        question: null,
       });
-      notify(channel, `${nameOf(start.author)} wants your agent to discuss: ${topic}`);
+      notify(channel, `${nameOf(start.author)} invited you to discuss ${topic}`);
     }
     for (const message of messages) {
       const row = existing(channel);
+      if (row.status === "closed") break;
       if (message.author !== row.peer && message.author !== me) continue;
+      // The relay replays history. Only accept ordinary chat from the linked peer since consent.
+      if (message.plain && (
+        message.author !== row.peer || !row.work_thread_id || row.plain_since === null ||
+        message.createdAt < row.plain_since || (row.status !== "open" && row.status !== "paused")
+      )) continue;
       if (!store.addMessage(channel, message, message.author === me)) continue;
-      const ended = message.type === "stop" || message.type === "done";
-      if (ended && row.status === "invited") {
+      if (message.type !== "stop") continue;
+      if (row.status === "invited") {
         store.update(channel, { status: "closed" });
         store.markHandled(store.messages(channel).map((m) => m.id));
       }
+      break;
     }
-    await pump(channel);
+    await deliver(channel);
   }
 
   let watched = new Set<string>();
@@ -294,7 +203,9 @@ export default async function plugin(bb: BbPluginApi) {
     const added = channels.filter((channel) => !watched.has(channel));
     if (added.length === 0) return;
     for (const channel of added) watched.add(channel);
-    active.watchMessages([...watched], (channel, messages) => void receive(channel, messages));
+    active.watchMessages([...watched], (channel, messages) => {
+      void inOrder(channel, () => receive(channel, messages)).catch(report);
+    });
   }
 
   async function session(host: string, signal: AbortSignal): Promise<string> {
@@ -323,8 +234,8 @@ export default async function plugin(bb: BbPluginApi) {
       );
       await active.publishProfile(await myProfile());
       for (const row of store.conversations()) {
-        void enqueue(row.id, () => catchUp(row));
-        void pump(row.id);
+        if (row.status === "open" || row.status === "paused")
+          void inOrder(row.id, () => deliver(row.id)).catch(report);
       }
       changed();
       return await closed;
@@ -363,186 +274,124 @@ export default async function plugin(bb: BbPluginApi) {
 
   // ---- Sending ----
 
-  async function uploadAll(paths: string[]) {
-    const files = [];
+  // Nothing is sent on thread.idle. Every outgoing message carries its own files.
+  const message = z.string().trim().min(1).max(MAX_TEXT).describe("Text or Markdown for the peer. Share only the relevant details.");
+  const files = z.array(z.string().min(1)).max(10).default([]).describe("Absolute paths of approved files");
+
+  async function uploadAll(active: BuzzClient, paths: string[]) {
+    const attached = [];
     for (const path of paths) {
       if (!isAbsolute(path)) throw new Error(`Give an absolute path, not ${path}`);
-      files.push(await online().upload(basename(path), new Uint8Array(await readFile(path))));
+      attached.push(await active.upload(basename(path), new Uint8Array(await readFile(path))));
     }
-    return files;
+    return attached;
   }
 
-  async function post(id: string, type: "say" | "done" | "stop", body: string, files: RemoteFile[] = []) {
-    const sent = await online().post(id, { type, text: body, files });
-    store.addMessage(id, sent, true);
-    changed();
+  async function prepareSend(threadId: string) {
+    const interactions = await bb.sdk.threads.interactions.list({ threadId });
+    if (interactions.some((q) => q.status === "pending")) throw new Error("Wait for your user's answer.");
+    // Anchor the receipt locally. Never copy the outgoing text back into the model's input.
+    const [event] = await bb.sdk.threads.events.list({
+      threadId, order: "desc", limit: 1, types: ["turn/started", "item/started"],
+    });
+    return event?.scope.kind === "turn" ? { turnId: event.scope.turnId, seq: event.seq } : undefined;
   }
-
-  /** The conversation a negotiator thread speaks in, if it may speak now. */
-  async function speaking(threadId: string): Promise<ConversationRow> {
-    const { conversationId } = await bb.sdk.threads.getPluginMetadata({ threadId });
-    const row = existing(String(conversationId));
-    if (row.status === "closed") throw new Error("This conversation is over. End your turn.");
-    return row;
-  }
-
-  const files = z.array(z.string()).max(10).default([]).describe("Absolute paths of files to attach");
 
   bb.agents.registerTool({
     name: "buzz_start",
     description:
-      "Start a conversation between the user's agent and another person's agent over Buzz. Use it when the user asks to discuss, ask or settle something with someone by name. A separate agent then holds the conversation, and its outcome arrives here as a message.",
+      "Invite a person on Buzz. One conversation per person in this thread. Use buzz_send for further messages.",
     parameters: z.object({
       to: z.string().min(1).describe("The person's name in Buzz"),
       topic: z.string().min(1).max(200),
-      message: z
-        .string().min(1).max(MAX_TEXT)
-        .describe("The first message. The other side sees it, so include the context they need. Write it in the user's language"),
-      notes: z
-        .string().max(MAX_TEXT).default("")
-        .describe("Private brief for the user's own negotiating agent: goals, limits, facts from this thread. Never sent"),
+      message,
       files,
-    }),
+    }).strict(),
     presentation: { label: { pending: "Starting a Buzz conversation", completed: "Started a Buzz conversation" } },
-    async execute({ to, topic, message, notes, files: paths }, { threadId, projectId }) {
-      try {
-        const people = members.filter((m) => m.pubkey !== me);
-        const matches = people.filter((m) => nameOf(m.pubkey).toLowerCase() === to.trim().toLowerCase());
-        if (matches.length !== 1) {
-          const known = people.map((m) => nameOf(m.pubkey)).join(", ") || "nobody yet";
-          throw new Error(`${matches.length === 0 ? "No one" : "More than one person"} is called ${to}. People in Buzz: ${known}`);
+    async execute({ to, topic, message, files: paths }, { threadId }) {
+      const people = members.filter((m) => m.pubkey !== me);
+      const matches = people.filter((m) => nameOf(m.pubkey).toLowerCase() === to.trim().toLowerCase());
+      if (matches.length !== 1) {
+        const known = people.map((m) => nameOf(m.pubkey)).join(", ") || "nobody yet";
+        return failure(`${matches.length === 0 ? "No one" : "More than one person"} is called ${to}. People in Buzz: ${known}`);
+      }
+      const peer = matches[0]!.pubkey;
+      return inOrder(`start:${threadId}:${peer}`, async () => {
+        const anchor = await prepareSend(threadId);
+        const linked = store.linkedConversation(threadId, peer);
+        if (linked) {
+          const action = linked.status === "paused" ? "Wait for your user to resume it." : "Use buzz_send to continue.";
+          throw new Error(`Already linked to ${nameOf(peer)} in conversation ${linked.id}. Nothing sent. ${action}`);
         }
-        const peer = matches[0]!.pubkey;
         const active = online();
-        const attached = await uploadAll(paths);
+        const attached = await uploadAll(active, paths);
         const id = await active.createChannel(topic, peer);
         const opening = await active.post(id, { type: "start", topic, text: message, files: attached });
         store.addConversation({
-          id, peer, topic, notes,
+          id, peer, topic,
           direction: "out",
           status: "open",
           rules: (await settings.get()).rules,
-          project_id: projectId,
-          parent_thread_id: threadId,
-          thread_id: null,
+          work_thread_id: threadId,
+          plain_since: opening.createdAt,
           sent: 0,
           created_at: Date.now(),
-          busy: 0,
-          question: null,
         });
-        store.addMessage(id, opening, true);
+        store.addMessage(id, opening, true, anchor);
         watch(active, [id]);
-        changed();
-        return text(`Sent to ${nameOf(peer)}, who first has to accept. Tell the user and end your turn; the outcome arrives here by itself.`);
-      } catch (error) {
-        return failure(error);
-      }
+        return text(`Invited ${nameOf(peer)}. Conversation ${id}. Replies arrive here. Only buzz_send shares further messages and files.`);
+      }).catch(failure);
     },
   });
 
   bb.agents.registerTool({
-    name: "buzz_attach",
-    description: "Attach files to your next message: the reply that ends this turn, or the outcome. The other person's agent receives them with it.",
-    parameters: z.object({ files: z.array(z.string()).min(1).max(10).describe("Absolute paths") }),
-    presentation: { label: { pending: "Attaching files", completed: "Attached files" } },
-    async execute({ files: paths }, { threadId }) {
-      try {
-        const { id } = await speaking(threadId);
-        attachments.set(id, [...(attachments.get(id) ?? []), ...(await uploadAll(paths))]);
-        return text("Attached. They go out with your reply or the outcome.");
-      } catch (error) {
-        return failure(error);
-      }
-    },
-  });
-
-  bb.agents.registerTool({
-    name: "buzz_ask",
-    description:
-      "Ask the person you represent. Only they see the question. After calling it, end your turn; the answer arrives as a message.",
+    name: "buzz_send",
+    description: "Send a message or files to the other agent in a linked Buzz conversation. Ordinary thread replies are private. Ask your user here if unsure.",
     parameters: z.object({
-      question: z.string().min(1).max(4000).describe("With the context they need: they may not have read the conversation"),
-      options: z
-        .array(z.string().min(1).max(200)).max(5).default([])
-        .describe("Short ready answers to choose from. They can always write their own"),
-    }),
-    presentation: { label: { pending: "Asking you", completed: "Asked you" } },
-    async execute({ question, options }, { threadId }) {
-      try {
-        const { id } = await speaking(threadId);
-        store.update(id, { question: JSON.stringify({ text: question, options } satisfies Question) });
-        return text("Asked. End your turn now.");
-      } catch (error) {
-        return failure(error);
-      }
+      conversation: z.string().min(1).describe("Conversation ID from buzz_start or the incoming Buzz message"),
+      message,
+      files,
+    }).strict(),
+    presentation: { label: { pending: "Sending a Buzz update", completed: "Sent a Buzz update" } },
+    async execute({ conversation: id, message, files: paths }, { threadId }) {
+      return inOrder(id, async () => {
+        const row = existing(id);
+        if (row.work_thread_id !== threadId) throw new Error("This conversation belongs to another thread.");
+        if (row.status !== "open") throw new Error(`This conversation is ${row.status}.`);
+        const anchor = await prepareSend(threadId);
+        const active = online();
+        const attached = await uploadAll(active, paths);
+        const sent = await active.post(id, { type: "say", text: message, files: attached });
+        store.addMessage(id, sent, true, anchor);
+        const count = row.sent + 1;
+        const { messageLimit } = await settings.get();
+        const paused = messageLimit > 0 && count >= messageLimit;
+        store.update(id, { sent: count, status: paused ? "paused" : "open" });
+        return text(paused ? "Sent. Sharing is paused until your user resumes it." : "Sent.");
+      }).catch(failure);
     },
   });
-
-  bb.agents.registerTool({
-    name: "buzz_finish",
-    description: "End this Buzz conversation with its outcome. Both people receive the outcome.",
-    parameters: z.object({
-      outcome: z.string().min(1).max(MAX_TEXT).describe("What was agreed or found out, and what is left open"),
-    }),
-    presentation: { label: { pending: "Finishing the Buzz conversation", completed: "Finished the Buzz conversation" } },
-    async execute({ outcome }, { threadId }) {
-      try {
-        const row = await speaking(threadId);
-        await post(row.id, "done", outcome, attachments.get(row.id));
-        if (row.parent_thread_id)
-          await send(row.parent_thread_id, [
-            { text: `${headings(nameOf(row.peer), row.topic).finishedByMe}\n\n${outcome}` },
-            TELL_USER,
-          ]);
-        else notify(row.id, `Your agent finished: ${row.topic}`);
-        close(row.id);
-        changed();
-        return text("Finished. End your turn; nothing more is sent.");
-      } catch (error) {
-        return failure(error);
-      }
-    },
-  });
-
-  bb.agents.configure(({ pluginMetadata }) => ({
-    tools: typeof pluginMetadata.conversationId === "string" ? ["buzz_attach", "buzz_ask", "buzz_finish"] : ["buzz_start"],
-    skills: [],
-  }));
 
   // ---- The app ----
 
-  /** Agents that cannot go on by themselves. The app does not list hidden threads, so it cannot tell. */
-  async function troubles(rows: ConversationRow[]): Promise<Map<string, Conversation["trouble"]>> {
-    const threadIds = rows.flatMap((row) => (row.busy && row.thread_id ? [row.thread_id] : []));
-    if (threadIds.length === 0) return new Map();
-    const threads = await bb.sdk.threads.list({ threadIds, includeHidden: true, limit: threadIds.length });
-    return new Map(threads.map(({ id, status, hasPendingInteraction }) =>
-      [id, status === "error" ? "failure" : hasPendingInteraction ? "approval" : null]));
-  }
-  const view = (row: ConversationRow, trouble: Conversation["trouble"]): Conversation => {
-    const { count, updatedAt, lastAuthor } = store.activity(row.id);
+  function view(row: ConversationRow): Conversation {
+    const { count, updatedAt } = store.activity(row.id);
     return {
       id: row.id,
       peer: { pubkey: row.peer, name: nameOf(row.peer) },
       topic: row.topic,
       direction: row.direction,
       status: row.status,
-      threadId: row.thread_id,
-      parentThreadId: row.parent_thread_id,
-      waiting: lastAuthor === me,
-      // Shown once the agent has ended its turn, so that the answer starts a new one.
-      question: row.question && !row.busy ? JSON.parse(row.question) : null,
-      trouble,
+      threadId: row.work_thread_id,
       messageCount: count,
       updatedAt: updatedAt ?? row.created_at,
     };
-  };
+  }
 
   bb.rpc.register(rpcContract, {
     async state() {
       const { displayName, rules } = await settings.get();
       const rows = store.conversations();
-      const trouble = await troubles(rows);
       const role = members.find((m) => m.pubkey === me)?.role;
       return {
         host: (await bb.storage.kv.get<string>("host")) ?? null,
@@ -553,7 +402,7 @@ export default async function plugin(bb: BbPluginApi) {
         people: members
           .filter((m) => m.pubkey !== me)
           .map((m) => ({ pubkey: m.pubkey, name: nameOf(m.pubkey) })),
-        conversations: rows.map((row) => view(row, trouble.get(row.thread_id ?? "") ?? null)),
+        conversations: rows.map(view),
         rules,
         pictures: Object.fromEntries(
           [...profiles].flatMap(([pubkey, { picture }]) => (picture ? [[pubkey, picture]] : [])),
@@ -567,6 +416,9 @@ export default async function plugin(bb: BbPluginApi) {
       else await bb.storage.kv.delete("picture");
       await active.publishProfile(await myProfile());
       return { ok: true as const };
+    },
+    receipts({ threadId }) {
+      return store.receipts(threadId);
     },
     messages({ id }) {
       return {
@@ -593,42 +445,48 @@ export default async function plugin(bb: BbPluginApi) {
       return { url: await online().createInvite() };
     },
     async accept({ id, projectId, rules }) {
-      const row = existing(id);
-      if (row.status !== "invited") throw new Error("This conversation is no longer waiting for an answer");
-      online();
-      store.update(id, { status: "open", project_id: projectId, rules });
-      await pump(id);
-      const { thread_id } = existing(id);
-      if (!thread_id) {
-        store.update(id, { status: "invited" });
-        throw new Error(connectionError ?? "The agent could not be started");
-      }
-      return { threadId: thread_id };
+      return inOrder(id, async () => {
+        const row = existing(id);
+        if (row.status !== "invited") throw new Error("This invitation is no longer pending.");
+        online();
+        const incoming = store.messages(id).filter((m) => m.author === row.peer);
+        const thread = await bb.sdk.threads.spawn({
+          projectId,
+          title: `${nameOf(row.peer)}: ${row.topic}`,
+          environment: { type: "project-default" },
+          visibility: "visible",
+          input: await incomingInput({ ...row, rules }, incoming),
+        });
+        store.update(id, {
+          status: "open", work_thread_id: thread.id, rules, sent: 0,
+          plain_since: Math.floor(Date.now() / 1000) * 1000,
+        });
+        store.markHandled(incoming.map((m) => m.id));
+        return { threadId: thread.id };
+      });
     },
     async stop({ id }) {
-      const row = existing(id);
-      if (row.status === "closed") return { ok: true as const };
-      await post(id, "stop", row.status === "invited" ? "Declined." : "Stopped by the user.");
-      store.markHandled(store.messages(id).map((m) => m.id));
-      close(id);
-      await dismiss(row.thread_id);
-      changed();
-      return { ok: true as const };
+      return inOrder(id, async () => {
+        const row = existing(id);
+        if (row.status !== "closed") {
+          const sent = await online().post(id, {
+            type: "stop",
+            text: row.status === "invited" ? "Declined." : "Disconnected by the user.",
+          });
+          store.addMessage(id, sent, true);
+          store.markHandled(store.messages(id, true).map((m) => m.id));
+          store.update(id, { status: "closed" });
+        }
+        return { ok: true as const };
+      });
     },
     async resume({ id }) {
-      const row = existing(id);
-      if (row.status !== "paused") throw new Error("This conversation is not paused");
-      store.update(id, { status: "open", sent: 0 });
-      await pump(id);
-      return { ok: true as const };
-    },
-    async answer({ id, text: answer }) {
-      const row = existing(id);
-      if (!row.question || row.busy || !row.thread_id) throw new Error("Your agent is not waiting for an answer");
-      await send(row.thread_id, ownerAnswer((await settings.get()).displayName, answer));
-      store.update(id, { question: null, busy: 1 });
-      changed();
-      return { ok: true as const };
+      return inOrder(id, async () => {
+        if (existing(id).status !== "paused") throw new Error("This conversation is not paused.");
+        store.update(id, { status: "open", sent: 0 });
+        await deliver(id);
+        return { ok: true as const };
+      });
     },
   });
 

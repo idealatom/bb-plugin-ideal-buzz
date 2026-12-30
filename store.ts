@@ -1,5 +1,6 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import type { Incoming, MessageType, RemoteFile } from "./buzz.js";
+import type { Receipt } from "./contract.js";
 
 type Database = ReturnType<BbPluginApi["storage"]["database"]>;
 
@@ -10,17 +11,11 @@ export type ConversationRow = {
   direction: "out" | "in";
   status: "invited" | "open" | "paused" | "closed";
   rules: string;
-  notes: string;
-  project_id: string | null;
-  parent_thread_id: string | null;
-  thread_id: string | null;
+  work_thread_id: string | null;
+  plain_since: number | null;
   /** Messages this bb's agent sent since its owner last let it go on. */
   sent: number;
   created_at: number;
-  /** The agent has something to answer; what it ends its turn with goes to the other side. */
-  busy: 0 | 1;
-  /** What the agent asked its owner, as JSON; the conversation waits for the answer. */
-  question: string | null;
 };
 export type StoredFile = RemoteFile & { path?: string };
 export type MessageRow = {
@@ -45,6 +40,19 @@ const MIGRATIONS = [
     created_at INTEGER NOT NULL, handled INTEGER NOT NULL)`,
   `ALTER TABLE conversations ADD COLUMN busy INTEGER NOT NULL DEFAULT 0`,
   `ALTER TABLE conversations ADD COLUMN question TEXT`,
+  // Old incoming workers were hidden. Never deliver new work to them. Keep historical links.
+  `ALTER TABLE conversations ADD COLUMN work_thread_id TEXT`,
+  `UPDATE conversations SET work_thread_id = CASE
+      WHEN direction = 'out' THEN parent_thread_id
+      WHEN status = 'closed' THEN thread_id END`,
+  `UPDATE conversations SET status = 'invited'
+     WHERE direction = 'in' AND status IN ('open', 'paused')`,
+  // Old final reports are ordinary messages. Preserve the text, files and conversation history.
+  `UPDATE messages SET type = 'say' WHERE type = 'done'`,
+  `ALTER TABLE conversations ADD COLUMN plain_since INTEGER`,
+  `UPDATE conversations SET plain_since = unixepoch() * 1000 WHERE status IN ('open', 'paused')`,
+  `ALTER TABLE messages ADD COLUMN turn_id TEXT`,
+  `ALTER TABLE messages ADD COLUMN after_seq INTEGER`,
 ];
 
 export class Store {
@@ -67,17 +75,17 @@ export class Store {
       | undefined;
   }
 
-  conversationOfThread(threadId: string): ConversationRow | undefined {
-    return this.#db.prepare("SELECT * FROM conversations WHERE thread_id = ?").get(threadId) as
-      | ConversationRow
-      | undefined;
+  linkedConversation(threadId: string, peer: string): ConversationRow | undefined {
+    return this.#db.prepare(
+      "SELECT * FROM conversations WHERE work_thread_id = ? AND peer = ? AND status IN ('open', 'paused')",
+    ).get(threadId, peer) as ConversationRow | undefined;
   }
 
   addConversation(row: ConversationRow): void {
     this.#db
       .prepare(
-        `INSERT INTO conversations VALUES (@id, @peer, @topic, @direction, @status, @rules, @notes,
-          @project_id, @parent_thread_id, @thread_id, @sent, @created_at, @busy, @question)`,
+        `INSERT INTO conversations (id, peer, topic, direction, status, rules, notes, work_thread_id, plain_since, sent, created_at)
+         VALUES (@id, @peer, @topic, @direction, @status, @rules, '', @work_thread_id, @plain_since, @sent, @created_at)`,
       )
       .run(row);
   }
@@ -90,22 +98,33 @@ export class Store {
   }
 
   /** False when the message is already here: the relay repeats history on every connect. */
-  addMessage(conversationId: string, message: Incoming, handled: boolean): boolean {
+  addMessage(conversationId: string, message: Incoming, handled: boolean, anchor?: { turnId: string; seq: number }): boolean {
     const result = this.#db
       .prepare(
-        `INSERT OR IGNORE INTO messages (id, conversation_id, author, type, text, files, created_at, handled)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT OR IGNORE INTO messages (id, conversation_id, author, type, text, files, created_at, handled, turn_id, after_seq)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         message.id, conversationId, message.author, message.type, message.text,
         JSON.stringify(message.files), message.createdAt, handled ? 1 : 0,
+        anchor?.turnId ?? null, anchor?.seq ?? null,
       );
     return result.changes > 0;
   }
 
-  messages(conversationId: string): MessageRow[] {
+  receipts(threadId: string): Receipt[] {
+    const rows = this.#db.prepare(
+      `SELECT m.id, m.conversation_id AS conversationId, m.turn_id AS turnId, m.after_seq AS afterSeq,
+              substr(m.text, 1, 400) AS text, m.files
+       FROM messages m JOIN conversations c ON c.id = m.conversation_id
+       WHERE c.work_thread_id = ? AND m.turn_id IS NOT NULL ORDER BY m.seq`,
+    ).all(threadId) as (Omit<Receipt, "files"> & { files: string })[];
+    return rows.map((row) => ({ ...row, files: (JSON.parse(row.files) as StoredFile[]).map((file) => file.name) }));
+  }
+
+  messages(conversationId: string, unhandledOnly = false): MessageRow[] {
     const rows = this.#db
-      .prepare("SELECT * FROM messages WHERE conversation_id = ? ORDER BY seq")
+      .prepare(`SELECT * FROM messages WHERE conversation_id = ? ${unhandledOnly ? "AND handled = 0" : ""} ORDER BY seq`)
       .all(conversationId) as (Omit<MessageRow, "files"> & { files: string })[];
     return rows.map((row) => ({ ...row, files: JSON.parse(row.files) }));
   }
@@ -126,13 +145,12 @@ export class Store {
     for (const id of ids) statement.run(id);
   }
 
-  activity(id: string): { count: number; updatedAt: number | null; lastAuthor: string | null } {
+  activity(id: string): { count: number; updatedAt: number | null } {
     return this.#db
       .prepare(
-        `SELECT count(*) AS count, max(created_at) AS updatedAt,
-          (SELECT author FROM messages WHERE conversation_id = @id ORDER BY seq DESC LIMIT 1) AS lastAuthor
+        `SELECT count(*) AS count, max(created_at) AS updatedAt
          FROM messages WHERE conversation_id = @id`,
       )
-      .get({ id }) as { count: number; updatedAt: number | null; lastAuthor: string | null };
+      .get({ id }) as { count: number; updatedAt: number | null };
   }
 }
