@@ -293,6 +293,51 @@ it("records an offline disconnect once without starting Codex when history is re
   }]);
 });
 
+it("shows a manual pause to both people, withholding messages even from status until one batch resumes", async () => {
+  const { anna, boris, id } = await linked();
+  const page = copy(anna.home);
+  await page.bridge.setPaused(id, true);
+  await eventually(async () => expect((await conversations(boris.bridge))[0]).toMatchObject({
+    manualPause: false, peerPaused: true, events: [{ label: "Anna A paused incoming messages" }],
+  }));
+  expect(await boris.bridge.send("b", id, "First", [])).toContain("paused");
+  anna.codex.lastAsked.mockResolvedValue(Date.now());
+  await boris.bridge.send("b", id, "Second", []);
+  await eventually(async () => expect((await conversations(anna.bridge))[0]).toMatchObject({
+    manualPause: true, waiting: [{ text: "First" }, { text: "Second" }],
+  }));
+  const status = await anna.bridge.status("a");
+  expect(status.conversations[0]).toMatchObject({ waitingMessages: 2, lastMessages: [{ text: "Check this" }] });
+  expect(anna.queued).toHaveLength(0);
+  expect(boris.queued).toHaveLength(0);
+  await page.bridge.setPaused(id, false);
+  await eventually(() => expect(anna.queued).toEqual([{ thread: "a", text: expect.stringMatching(/First[\s\S]*Second/) }]));
+  await eventually(async () => expect((await conversations(boris.bridge))[0]).toMatchObject({
+    peerPaused: false, events: [{ label: "Anna A resumed incoming messages" }, { label: "Anna A paused incoming messages" }],
+  }));
+  expect(boris.queued).toHaveLength(0);
+  expect(page.queued).toHaveLength(0);
+  expect(anna.codex.create).not.toHaveBeenCalled();
+});
+
+it("keeps both pauses independent, including a disconnect before resume", async () => {
+  const { anna, boris, id } = await linked();
+  await anna.bridge.setPaused(id, true);
+  await boris.bridge.setPaused(id, true);
+  await boris.bridge.send("b", id, "Waiting", []);
+  await boris.bridge.setPaused(id, false);
+  await eventually(async () => expect((await conversations(anna.bridge))[0]).toMatchObject({
+    manualPause: true, peerPaused: false, waiting: [{ text: "Waiting" }], events: [{}, {}, {}],
+  }));
+  await boris.bridge.disconnect(id);
+  await eventually(async () => expect((await anna.bridge.page()).ended[0]).toMatchObject({
+    waiting: [{ text: "Waiting" }], events: [{}, {}, {}],
+  }));
+  await expect(anna.bridge.setPaused(id, false)).rejects.toThrow("not active");
+  expect(anna.queued).toHaveLength(0);
+  expect(boris.queued).toHaveLength(0);
+});
+
 it("lets the answer after the limit wait until the user continues on the page", async () => {
   const { anna, boris, id } = await linked({ messageLimit: 1 });
   anna.codex.notify.mockClear();
@@ -450,6 +495,7 @@ it("shows an invitation on the page, where the user chooses the project or decli
   expect(page.people).toEqual([{ pubkey: key, name: "Anna A", picture: null, folder: null }]);
   expect(page.conversations.find((c) => c.id === shop)).toEqual({
     id: shop, with: { pubkey: key, name: "Anna A", picture: null }, topic: "Shop", status: "invited", thread: null,
+    manualPause: false, peerPaused: false, events: [],
     waiting: [{ text: "Look at **this**", files: [] }],
   });
 

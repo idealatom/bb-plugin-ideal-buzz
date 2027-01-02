@@ -9,8 +9,8 @@ import { DatabaseSync } from "node:sqlite";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { getPublicKey } from "nostr-tools/pure";
 import { z } from "zod";
-import { BuzzClient, parseInvite, type Incoming, type Member } from "../buzz.js";
-import { DEFAULT_RULES, stopLabel, stopText, type PromptMessage } from "../prompts.js";
+import { BuzzClient, parseInvite, pauseMessage, type Incoming, type Member } from "../buzz.js";
+import { DEFAULT_RULES, SENT_WHILE_PAUSED, pauseLabel, stopLabel, stopText, type PromptMessage } from "../prompts.js";
 import { Store, type ConversationRow, type MessageRow } from "../store.js";
 import { ThreadGone, type Codex } from "./codex.js";
 import { heading, incomingPrompt } from "./prompts.js";
@@ -33,6 +33,8 @@ export type Settings = z.infer<typeof settingsSchema>;
 export type Person = { pubkey: string; name: string; picture: string | null };
 export type Talk = {
   id: string; with: Person; topic: string; status: ConversationRow["status"]; thread: string | null;
+  manualPause: boolean; peerPaused: boolean;
+  events: { label: string; at: number }[];
   /** What the agent does not have yet. */
   waiting: { text: string; files: string[] }[];
 };
@@ -43,7 +45,7 @@ export type PageState = Pick<Settings, "server" | "rules" | "messageLimit"> & {
   /** `folder` is where their invitations open a thread without asking. */
   people: (Person & { folder: string | null })[];
   conversations: Talk[];
-  ended: (Pick<Talk, "id" | "topic" | "thread" | "waiting"> & { label: string; at: number })[];
+  ended: (Pick<Talk, "id" | "topic" | "thread" | "waiting" | "events"> & { label: string; at: number })[];
 };
 
 type Link = {
@@ -360,7 +362,7 @@ export class Bridge {
     }
     const row = invited.status === "invited" ? await this.#autoAccept(invited) : invited;
     const threadId = row.work_thread_id;
-    if (!threadId || row.status === "invited") return;
+    if (!threadId || row.status === "invited" || this.#store.pauses(id, this.#me).manualPause) return;
     const peer = this.#nameOf(row.host, row.peer);
     const { messageLimit, rules } = this.settings();
     const atLimit = (since: number) => this.#store.countSince(id, this.#me, since) >= messageLimit;
@@ -371,7 +373,7 @@ export class Bridge {
       const prompt = pause ? null : incomingPrompt(peer, row, await this.#withFiles(row, fresh), rules);
       const done = this.#alone(() => {
         // Meanwhile the user may have ended it or clicked Continue, which another copy handles.
-        if (this.#existing(id).status !== row.status) return false;
+        if (this.#existing(id).status !== row.status || this.#store.pauses(id, this.#me).manualPause) return false;
         if (prompt === null) this.#store.update(id, { status: "paused" });
         else {
           this.#codex.queue(threadId, prompt);
@@ -522,16 +524,21 @@ export class Bridge {
       connection: online ? "online" : link.message,
       me: this.#nameOf(server, this.#me),
       people: online ? link.members.filter((m) => m.pubkey !== this.#me).map((m) => this.#nameOf(link.server, m.pubkey)) : [],
-      conversations: current.filter((row) => row.work_thread_id === threadId).map((row) => ({
-        conversation: row.id,
-        with: this.#nameOf(row.host, row.peer),
-        topic: row.topic,
-        status: row.status,
-        waitingMessages: this.#store.messages(row.id, true).length,
-        lastMessages: this.#store.messages(row.id).slice(-3).map((m) => ({
-          from: m.author === row.peer ? "them" : "you", text: m.text.slice(0, 2_000), files: m.files.map((f) => f.name),
-        })),
-      })),
+      conversations: current.filter((row) => row.work_thread_id === threadId).map((row) => {
+        const { manualPause, peerPaused } = this.#store.pauses(row.id, this.#me);
+        const chat = this.#store.messages(row.id).filter((m) => m.type === "say" || m.type === "start");
+        return {
+          conversation: row.id,
+          with: this.#nameOf(row.host, row.peer),
+          topic: row.topic,
+          status: manualPause ? "manually paused" : row.status,
+          ...(peerPaused && { peerPaused }),
+          waitingMessages: chat.filter((m) => !m.handled).length,
+          lastMessages: chat.filter((m) => m.handled).slice(-3).map((m) => ({
+            from: m.author === row.peer ? "them" : "you", text: m.text.slice(0, 2_000), files: m.files.map((f) => f.name),
+          })),
+        };
+      }),
       invitations: current.filter(({ status }) => status === "invited").map((row) => ({ from: this.#nameOf(row.host, row.peer), topic: row.topic })),
     };
   }
@@ -540,6 +547,15 @@ export class Bridge {
     const { server, rules, messageLimit, autoAccept } = this.settings();
     const link = await this.#connect().catch((error: Error) => error);
     const online = !(link instanceof Error);
+    const pauses = (id: string, peer: string) => {
+      const { manualPause, peerPaused, events } = this.#store.pauses(id, this.#me);
+      return {
+        manualPause, peerPaused,
+        events: events.map(({ created_at, author, type }) => ({
+          label: pauseLabel(author === this.#me ? "You" : this.#nameOf(server, peer), type === "pause"), at: created_at,
+        })),
+      };
+    };
     return {
       server, rules, messageLimit,
       error: online ? null : link.message,
@@ -549,12 +565,13 @@ export class Bridge {
         : [],
       conversations: this.#store.conversations().filter(({ host, status }) => host === server && status !== "closed").map((row) => ({
         id: row.id, with: this.#person(server, row.peer), topic: row.topic, status: row.status, thread: row.work_thread_id,
+        ...pauses(row.id, row.peer),
         waiting: this.#store.messages(row.id, true).map((m) => ({ text: m.text, files: m.files.map((f) => f.name) })),
       })),
       ended: this.#store.endings(server).map(({ id, topic, peer, work_thread_id, author, text, created_at, waiting }) => {
         const name = this.#nameOf(server, peer);
         const label = author === this.#me ? `${stopLabel("You", text)} · ${name}` : stopLabel(name, text);
-        return { id, topic, thread: work_thread_id, label, at: created_at, waiting };
+        return { id, topic, thread: work_thread_id, label, at: created_at, waiting, events: pauses(id, peer).events };
       }),
     };
   }
@@ -589,12 +606,13 @@ export class Bridge {
     return id;
   }
 
-  async send(threadId: string, id: string, message: string, files: string[]): Promise<void> {
+  async send(threadId: string, id: string, message: string, files: string[]): Promise<string> {
     const { client } = await this.#on(this.#linked(threadId, id));
     const attached = await this.#upload(client, files);
     // It may have ended during the upload.
     this.#linked(threadId, id);
     this.#store.addMessage(id, await client.post(id, { type: "say", text: message, files: attached }), true);
+    return this.#store.pauses(id, this.#me).peerPaused ? SENT_WHILE_PAUSED : "Sent. An answer arrives here on its own, so do not wait or poll for it.";
   }
 
   /** Opens a new thread in the folder for an invitation. */
@@ -608,11 +626,24 @@ export class Bridge {
     this.#hurry();
   }
 
-  /** Lets a paused conversation go on: its thread gets what was waiting. */
+  /** Only the page can change a manual pause. A reply in the thread can't lift it. */
+  async setPaused(id: string, paused: boolean): Promise<void> {
+    const { client } = await this.#on(this.#existing(id));
+    const row = this.#existing(id);
+    if (row.status !== "open" && row.status !== "paused") throw new Error("This conversation is not active.");
+    if (this.#store.pauses(id, this.#me).manualPause === paused) return;
+    const event = await client.post(id, pauseMessage(paused));
+    this.#alone(() => {
+      if (this.#existing(id).status !== "closed") this.#store.addMessage(id, event, true);
+    });
+    if (!paused) this.#hurry();
+  }
+
+  /** Lets a conversation paused by its limit go on. */
   async resume(id: string): Promise<void> {
     const threadId = this.#alone(() => {
       const { status, work_thread_id } = this.#existing(id);
-      if (status !== "paused") throw new Error("This conversation is not paused.");
+      if (status !== "paused" || this.#store.pauses(id, this.#me).manualPause) throw new Error("This conversation is not paused by its limit.");
       this.#store.update(id, { status: "open", continued_at: Date.now() });
       return work_thread_id!;
     });

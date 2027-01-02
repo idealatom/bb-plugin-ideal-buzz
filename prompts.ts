@@ -6,6 +6,9 @@ const DECLINED = "Declined.";
 export const stopText = (invited: boolean) => invited ? DECLINED : "Disconnected by the user.";
 export const stopLabel = (who: string, text: string) =>
   `${who} ${text === DECLINED ? "declined the invitation" : "disconnected"}`;
+export const pauseLabel = (who: string, paused: boolean) =>
+  `${who} ${paused ? "paused" : "resumed"} incoming messages`;
+export const SENT_WHILE_PAUSED = "Sent. The other person paused incoming messages. Their agent will get them on resume. Do not resend or poll.";
 
 /** The thread only shows that messages came and went, so the agent must not fill it with their text. */
 export const REPORTING = `Your user can open every message in the Buzz panel. Do not quote or retell them here. While the exchange goes on, finish a turn with one short line. When it reaches a result or ends, sum it up here once: what was agreed, what happens next, what needs the user.`;

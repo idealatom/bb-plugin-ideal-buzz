@@ -13,6 +13,12 @@ describe("Buzz channel messages", () => {
     expect(tagged).toMatchObject({ type: "start", topic: "Catalog" });
     expect(tagged?.plain).toBeUndefined();
   });
+  it("treats pause and resume as events, ignoring text and attachments", () => {
+    for (const type of ["pause", "resume"]) {
+      const tags = [...plain.tags, ["bb", type], ["bb-ms", "120"]];
+      expect(parseMessage({ ...plain, tags })).toMatchObject({ type, text: "", files: [], createdAt: 5120 });
+    }
+  });
   it("never treats retired, malformed or conflicting controls as ordinary chat", () => {
     for (const tags of [[["bb", "done"]], [["bb"]], [["bb", "other"]], [["bb", "say"], ["bb", "stop"]], [["h", "other"]]]) {
       expect(parseMessage({ ...plain, tags: [...plain.tags, ...tags] })).toBeNull();

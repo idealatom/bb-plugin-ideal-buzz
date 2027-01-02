@@ -16,7 +16,11 @@ const KIND = {
   addedToChannel: 44100,
 } as const;
 
-export type MessageType = "start" | "say" | "stop";
+export type MessageType = "start" | "say" | "stop" | "pause" | "resume";
+/** Older Ideal Buzz clients ignore the tag. A plain chat client can display the text. */
+export const pauseMessage = (paused: boolean) => paused
+  ? { type: "pause" as const, text: "Paused incoming messages." }
+  : { type: "resume" as const, text: "Resumed incoming messages." };
 export type RemoteFile = { name: string; size: number; mime: string; url: string; sha256: string };
 export type Incoming = {
   id: string;
@@ -79,16 +83,19 @@ export function parseMessage(event: NostrEvent): Incoming | null {
   const markers = event.tags.filter(([key]) => key === "bb");
   if (markers.length > 1) return null;
   const type = markers.length === 0 ? "say" : markers[0]![1];
-  if (type !== "start" && type !== "say" && type !== "stop") return null;
+  if (type !== "start" && type !== "say" && type !== "stop" && type !== "pause" && type !== "resume") return null;
+  const control = type === "pause" || type === "resume";
+  const ms = control ? tag(event, "bb-ms") : undefined;
+  if (ms !== undefined && !/^\d{1,3}$/.test(ms)) return null;
   return {
     id: event.id,
     author: event.pubkey,
     type,
     ...(markers.length === 0 ? { plain: true as const } : {}),
     topic: tag(event, "bb-topic") ?? null,
-    text: event.content,
-    files: event.tags.filter((t) => t[0] === "imeta").flatMap((t) => parseFile(t.slice(1)) ?? []),
-    createdAt: event.created_at * 1000,
+    text: control ? "" : event.content,
+    files: control ? [] : event.tags.filter((t) => t[0] === "imeta").flatMap((t) => parseFile(t.slice(1)) ?? []),
+    createdAt: event.created_at * 1000 + Number(ms ?? 0),
   };
 }
 
@@ -114,8 +121,8 @@ export class BuzzClient {
     this.pubkey = getPublicKey(this.#key);
   }
 
-  #sign(kind: number, tags: string[][], content = ""): NostrEvent {
-    return finalizeEvent({ kind, tags, content, created_at: now() }, this.#key);
+  #sign(kind: number, tags: string[][], content = "", at = Date.now()): NostrEvent {
+    return finalizeEvent({ kind, tags, content, created_at: Math.floor(at / 1000) }, this.#key);
   }
 
   /** Resolves once signed in. `closed` then settles with the reason the link ended. */
@@ -318,7 +325,10 @@ export class BuzzClient {
       tags.push([
         "imeta", `url ${f.url}`, `m ${f.mime}`, `x ${f.sha256}`, `size ${f.size}`, `filename ${f.name}`,
       ]);
-    const event = this.#sign(KIND.message, tags, message.text);
+    // Preserve a quick pause and resume in the same second when the relay replays them.
+    const at = Date.now();
+    if (message.type === "pause" || message.type === "resume") tags.push(["bb-ms", String(at % 1000)]);
+    const event = this.#sign(KIND.message, tags, message.text, at);
     await this.#send("EVENT", event);
     return parseMessage(event)!;
   }

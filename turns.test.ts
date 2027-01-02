@@ -171,6 +171,7 @@ async function conversation(terms: Partial<Terms> = {}) {
     toasts: () => harness.realtimeSignals.flatMap(({ channel, payload }) => (channel === "notice" ? [(payload as Conversation).status] : [])),
     accept: () => behavior.callRpc("accept", { id, projectId: "p", rules: "Only review" }),
     stop: () => behavior.callRpc("stop", { id }),
+    setPaused: (paused: boolean) => behavior.callRpc("setPaused", { id, paused }),
     resume: () => behavior.callRpc("resume", { id }),
     setSettings: (values: Partial<Terms>) => behavior.setSettings(values),
     person: async () => (await app()).people.find((p) => p.pubkey === "peter")!,
@@ -706,6 +707,63 @@ it("sends files only on the specified update and never reuses them later", async
   expect(await c.share("Too late", [file])).toMatchObject({ isError: true });
   expect(relay.uploaded).toHaveLength(1);
   expect((await c.state()).status).toBe("closed");
+});
+
+it("holds incoming messages across local turns and reconnects, then sends one batch to the same thread", async () => {
+  const c = await conversation({ messageLimit: 1 });
+  await expect(c.setPaused(true)).rejects.toThrow("not active");
+  await c.accept();
+  await c.setPaused(true);
+  await c.setPaused(true);
+  const first = incoming("peter", "say", "First");
+  relay.deliver([first]);
+  await vi.waitFor(async () => expect(await c.state()).toMatchObject({ manualPause: true, waiting: 1 }));
+  c.asked("user");
+  await c.idle("Private work");
+  await c.share("I can still send");
+  relay.past = [first, incoming("peter", "say", "Second")];
+  await c.reconnect();
+  await vi.waitFor(async () => expect((await c.state()).waiting).toBe(2));
+  expect(c.send).not.toHaveBeenCalled();
+  await c.setPaused(false);
+  await c.setPaused(false);
+  expect(relay.posted.map((m) => m.type)).toEqual(["pause", "say", "resume"]);
+  expect(c.spawn).toHaveBeenCalledTimes(1);
+  expect(c.send).toHaveBeenCalledTimes(1);
+  expect(c.send).toHaveBeenCalledWith(expect.objectContaining({ threadId: "work" }));
+  expect(JSON.stringify(c.send.mock.calls)).toMatch(/First.*Second/);
+  expect(await c.state()).toMatchObject({ manualPause: false, waiting: 0 });
+});
+
+it("shows peer pauses without turns or receipts, and a remote resume cannot lift our pause", async () => {
+  const c = await conversation();
+  const pause = incoming("peter", "pause", "not chat");
+  relay.deliver([pause]);
+  await vi.waitFor(async () => expect((await c.state()).peerPaused).toBe(true));
+  await c.accept();
+  expect(JSON.stringify(c.spawn.mock.calls)).not.toContain("not chat");
+  expect(await c.threadMessages()).toMatchObject([{}, { type: "pause", afterMessageId: "opening" }]);
+  expect(JSON.stringify(await c.share("Delivered later"))).toContain("paused");
+  await c.setPaused(true);
+  relay.deliver([incoming("peter", "resume", ""), pause, incoming("peter", "say", "Wait")]);
+  await vi.waitFor(async () => expect(await c.state()).toMatchObject({ manualPause: true, peerPaused: false, waiting: 1 }));
+  expect(relay.reported.map(([id]) => id)).not.toContain(pause.id);
+  relay.deliver([incoming("peter", "stop", "Disconnected by the user.")]);
+  await vi.waitFor(async () => expect((await c.state()).status).toBe("closed"));
+  await expect(c.setPaused(false)).rejects.toThrow("not active");
+  expect(c.send).not.toHaveBeenCalled();
+});
+
+it("does not claim a failed pause or wake an empty thread on resume", async () => {
+  const c = await conversation();
+  await c.accept();
+  relay.online = false;
+  await expect(c.setPaused(true)).rejects.toThrow("offline");
+  expect((await c.state()).manualPause).toBe(false);
+  relay.online = true;
+  await c.setPaused(true);
+  await c.setPaused(false);
+  expect(c.send).not.toHaveBeenCalled();
 });
 
 it("does not wake the agent for an answer after the limit until the user continues", async () => {

@@ -38,6 +38,8 @@
   button.main { background: var(--color-background-inverse); color: var(--color-text-inverse); border-color: transparent; }
   button.link { border: 0; padding: 0; background: none; text-align: left; max-width: 100%; white-space: normal; }
   button.link:hover .title { text-decoration: underline; text-underline-offset: 3px; }
+  button.link.row { min-width: min(100%, 180px); }
+  .row + .quiet, .row + details { margin-top: 6px; }
   [role="tablist"] { gap: 4px; margin: -12px 0 -12px -10px; }
   [role="tab"] { border-color: transparent; color: var(--color-text-secondary); font-weight: 500; }
   [role="tab"][aria-selected="true"] { background: var(--color-background-secondary); color: inherit; }

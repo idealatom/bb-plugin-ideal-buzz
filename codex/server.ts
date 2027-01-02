@@ -92,6 +92,13 @@ server.registerTool("buzz_accept", {
   _meta: { ui: forPage },
 }, change(({ conversation, folder }) => bridge.accept(conversation, folder)));
 
+server.registerTool("buzz_set_paused", {
+  title: "Pause or resume incoming Buzz messages",
+  description: "Hold replies for this conversation until you resume. The other person sees the change.",
+  inputSchema: { conversation, paused: z.boolean() },
+  _meta: { ui: forPage },
+}, change(({ conversation, paused }) => bridge.setPaused(conversation, paused)));
+
 server.registerTool("buzz_continue", {
   title: "Continue a paused Buzz conversation",
   description: "Its thread gets the messages that waited.",
@@ -126,10 +133,7 @@ server.registerTool("buzz_send", {
   title: "Send a Buzz message",
   description: "Send a message or files to the other agent in a linked Buzz conversation. Ordinary thread replies are private. Ask your user here if unsure.",
   inputSchema: { conversation, message, files },
-}, inThread(async (threadId, input) => {
-  await bridge.send(threadId, input.conversation, input.message, input.files);
-  return "Sent. An answer arrives here on its own, so do not wait or poll for it.";
-}));
+}, inThread((threadId, input) => bridge.send(threadId, input.conversation, input.message, input.files)));
 
 // `server.cjs setup <invite link> <own name>`
 if (command === "setup")

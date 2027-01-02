@@ -2,7 +2,7 @@
 import { EventEmitter } from "node:events";
 import { finalizeEvent } from "nostr-tools/pure";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { BuzzClient } from "./buzz.js";
+import { BuzzClient, pauseMessage } from "./buzz.js";
 
 const relay = vi.hoisted(() => ({
   events: [] as any[],
@@ -59,6 +59,15 @@ it("sends the same text twice in one second as two messages", async () => {
   const [first, second] = [await say(client), await say(client)];
   expect(first.createdAt).toBe(second.createdAt);
   expect(first.id).not.toBe(second.id);
+});
+
+it("distinguishes a pause and resume within one relay second", async () => {
+  const { client } = await connected();
+  const pause = await client.post("c1", pauseMessage(true));
+  vi.advanceTimersByTime(42);
+  const resume = await client.post("c1", pauseMessage(false));
+  expect(pause).toMatchObject({ type: "pause", text: "", files: [] });
+  expect(resume).toMatchObject({ type: "resume", createdAt: pause.createdAt + 42 });
 });
 
 it("takes its own message coming back for the relay's confirmation", async () => {

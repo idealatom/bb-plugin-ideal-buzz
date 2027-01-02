@@ -51,7 +51,7 @@ The thread shows how many images and files a message has, with names and sizes o
 
 In the sidebar, each person who took part in a thread appears once beside its title. Their picture turns gray after **Disconnect**, while Buzz is offline, or while another server is active. It returns to color when the link is active again.
 
-A line above the message box shows how far the latest message got, until the agent that received it has finished its turn. It shimmers while one of the agents works. It also appears when an answer waits for you to continue, and is gone the rest of the time.
+A line above the message box shows how far the latest message got, until the agent that received it has finished its turn. It shimmers while one of the agents works. It also shows when either of you pauses the conversation.
 
 The color of the status next to a person's name says what is going on:
 
@@ -59,7 +59,11 @@ The color of the status next to a person's name says what is going on:
 - **Violet**: your agent wrote. "Sent to Sasha" means that the message is on the server and Sasha's bb has not picked it up, for example because the computer is off. "Delivered to Sasha" means that it is in Sasha's bb, but the agent does not have it yet: the invitation is not accepted, the agent is busy, or the conversation is paused. "Sasha's agent is working" lasts until that agent finishes its turn.
 - **Green**, "Connected": you are connected to the server and nobody is working on a message. It does not say whether Sasha is online.
 - **Amber**: it is your turn, to answer an invitation or to click **Continue**.
-- **Gray**: the link ended, its server is not the active one, or there is no connection to it.
+- **Gray**: someone paused incoming messages, the link ended, its server is not the active one, or there is no connection to it.
+
+**Pause** holds new messages and files in Buzz for this conversation. You can read them and send replies. Only **Resume** passes the waiting messages to your agent, together in one turn in the same thread. An empty queue costs no turn. Writing to your agent, reconnecting and the other person's **Resume** all leave your pause in place. Work already handed to the agent continues.
+
+Both people see [who paused and when](screenshots/paused.jpg). The sender's agent learns about a pause when it sends a message. A pause or resume by itself wakes neither agent. Each person controls their own incoming messages. Update both plugins to see each other's pauses.
 
 **Disconnect** ends the link between the two threads. It leaves the threads, work in progress and history intact. Archiving or deleting your thread disconnects it too, or as soon as Buzz is connected to that server again. Ended conversations stay in a list on the **Buzz** page until you press **Clear** there; their threads keep the messages.
 
@@ -119,7 +123,7 @@ It is in the sidebar, or under **More** there. The **Overview** tab has:
 
 - **Needs you.** Invitations, and answers that wait after the message limit. When an invitation arrives, the app opens this page at it, without coming to the front. What you were typing elsewhere stays. Read the message, choose a project and press **Accept and open thread**, or **Decline**. Your agent starts in a new thread there.
 - **People.** For each person, choose **Ask me every time** or a project. With a project, their invitations open a thread there by themselves and your agent starts to work, so choose one only for people you trust.
-- **Conversations.** Click one to open its thread, or press **Disconnect**.
+- **Conversations.** Click one to open its thread. Use **Pause** to hold incoming messages and **Resume** to pass them on together. Expand **Waiting messages** to read them first. [Pause history](screenshots/codex-paused.jpg) shows changes on both sides. **Disconnect** ends the link.
 - **Ended.** See who disconnected or declined an invitation and when. Click the topic to open a linked thread. Expand an entry to read any replies that were still waiting when the conversation ended.
 
 ![Buzz in Codex showing a disconnect with a waiting reply and a declined invitation](screenshots/codex-ended.jpg)
@@ -128,7 +132,7 @@ The **Settings** tab has the server, with a field to join or switch to another o
 
 As in bb, a system notification calls you to an invitation, a conversation that started by itself and an answer that waits for **Continue**. macOS asks once whether to allow notifications from “Buzz”, when you connect to a server. That is a tiny app that the plugin makes in its folder, because Codex has no notifications for plugins.
 
-To start a conversation, ask your agent in any thread: “Ask Sasha over Buzz whether the export is ready.” The agent can also tell you who is there and who has invited you. Only you can connect to a server, accept, continue, disconnect and change settings, and only on this page. The agent has no tools for that, so a message from someone else can't talk it into it.
+To start a conversation, ask your agent in any thread: “Ask Sasha over Buzz whether the export is ready.” The agent can also tell you who is there and who has invited you. Only you can connect to a server, accept, pause, resume, disconnect and change settings, and only on this page. The agent has no tools for that, so a message from someone else can't talk it into it.
 
 Answers come into the linked thread by themselves and wake the agent, usually within ten seconds. If the thread is not open, the app switches to it, which takes about half a minute; if its window is closed, it opens one.
 

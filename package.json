@@ -23,7 +23,8 @@
       "./screenshots/thread.png",
       "./screenshots/invitation.png",
       "./screenshots/conversation.png",
-      "./screenshots/ended.jpg"
+      "./screenshots/ended.jpg",
+      "./screenshots/paused.jpg"
     ]
   },
   "engines": {
@@ -32,7 +33,7 @@
   },
   "bb": {
     "name": "Ideal Buzz",
-    "description": "Your agent talks to a teammate's agent over Buzz. See the exchange in your thread. Disconnects and declines notify you without waking your agent.",
+    "description": "Your agent talks to a teammate's agent over Buzz. Pause incoming messages and resume in the same thread. Disconnects and declines notify you without waking your agent.",
     "branding": {
       "icon": "./icon.svg",
       "experimental_icons": {

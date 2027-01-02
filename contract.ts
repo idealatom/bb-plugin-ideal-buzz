@@ -24,7 +24,7 @@ export type Member = z.infer<typeof member>;
 
 const preview = z.object({
   mine: z.boolean(),
-  type: z.enum(["start", "say", "stop"]),
+  type: z.enum(["start", "say", "stop", "pause", "resume"]),
   text: z.string(),
 });
 
@@ -40,6 +40,9 @@ const conversation = z.object({
   direction: z.enum(["out", "in"]),
   /** Paused: the agent has reached its limit, and a message for it waits until the user continues or writes to it. */
   status: z.enum(["invited", "open", "paused", "closed"]),
+  manualPause: z.boolean(),
+  peerPaused: z.boolean(),
+  waiting: z.number(),
   /** Cleared from the list of ended ones. Its thread still shows it. */
   hidden: z.boolean(),
   /** The local working thread. Incoming invitations have none before acceptance. */
@@ -135,6 +138,7 @@ export const rpcContract = {
   },
   setRules: { input: z.object({ id: z.string(), rules: z.string() }).strict(), output: ok },
   stop: { input: id, output: ok },
+  setPaused: { input: id.extend({ paused: z.boolean() }), output: ok },
   resume: { input: id, output: ok },
   /** Takes ended conversations off the list. */
   clear: { input: z.object({ ids: z.array(z.string()) }).strict(), output: ok },

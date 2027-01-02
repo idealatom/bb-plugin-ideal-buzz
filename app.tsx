@@ -31,7 +31,7 @@ import { toast } from "sonner";
 import {
   rpcContract, type BuzzState, type Conversation, type Member, type Message, type Person, type SharedFile, type Terms, type ThreadMessage,
 } from "./contract";
-import { HEADING, REF_LENGTH, stopLabel } from "./prompts";
+import { HEADING, REF_LENGTH, pauseLabel, stopLabel } from "./prompts";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger,
@@ -194,18 +194,23 @@ function MyPicture({ state }: { state: BuzzState }) {
   );
 }
 
-type Status = { text: string; color: string; needsMe?: true };
+type Status = { text: string; color: string; needsMe?: true; namesPeer?: true };
 const QUIET = "var(--muted-foreground)";
 function statusOf(c: Conversation, state: BuzzState): Status {
   if (c.status === "closed") return { text: "Disconnected", color: QUIET };
   if (c.host !== state.host) return { text: `Waits on ${c.host}`, color: QUIET };
   if (c.status === "invited") return { text: "Answer the invitation", color: "var(--attention)", needsMe: true };
-  if (c.status === "paused") return { text: "Waiting for you", color: "var(--attention)", needsMe: true };
+  if (c.manualPause) {
+    const label = c.peerPaused ? "Both paused" : "You paused";
+    return { text: c.waiting ? `${label} · ${c.waiting} waiting` : label, color: QUIET };
+  }
+  if (c.status === "paused") return { text: c.peerPaused ? "Both paused · Waiting for you" : "Waiting for you", color: "var(--attention)", needsMe: true };
+  if (c.peerPaused) return { text: `${c.peer.name} paused`, color: QUIET, namesPeer: true };
   if (c.progress === "mine") return { text: "My agent is working", color: "oklch(70% .15 250)" };
   const theirs = "oklch(70% .15 300)";
-  if (c.progress === "theirs") return { text: `${c.peer.name}'s agent is working`, color: theirs };
-  if (c.progress === "delivered") return { text: `Delivered to ${c.peer.name}`, color: theirs };
-  if (c.progress === "sent") return { text: `Sent to ${c.peer.name}`, color: theirs };
+  if (c.progress === "theirs") return { text: `${c.peer.name}'s agent is working`, color: theirs, namesPeer: true };
+  if (c.progress === "delivered") return { text: `Delivered to ${c.peer.name}`, color: theirs, namesPeer: true };
+  if (c.progress === "sent") return { text: `Sent to ${c.peer.name}`, color: theirs, namesPeer: true };
   if (state.connection !== "online") return { text: "No connection", color: QUIET };
   return { text: "Connected", color: "var(--success)" };
 }
@@ -239,17 +244,19 @@ function StatusLine({ status: { text, color, needsMe } }: { status: Status }) {
   );
 }
 
-function StopLabel({ message, peer, compact }: {
-  message: Pick<Message, "mine" | "text">;
+function EventLabel({ message, peer, compact }: {
+  message: Pick<Message, "mine" | "type" | "text">;
   peer: Person;
   compact?: boolean;
 }) {
   const who = message.mine ? "You" : peer.name;
+  const stopped = message.type === "stop";
+  const paused = message.type === "pause";
   return (
     <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
-      <Icon name="ideal-buzz/disconnect" className="size-3.5 shrink-0" />
+      <Icon name={stopped ? "ideal-buzz/disconnect" : paused ? "Pause" : "Play"} className="size-3.5 shrink-0" />
       <span className={compact ? "truncate" : "font-medium wrap-anywhere"}>
-        {stopLabel(who, message.text)}
+        {stopped ? stopLabel(who, message.text) : pauseLabel(who, paused)}
       </span>
     </span>
   );
@@ -266,10 +273,10 @@ function ConversationSummary({ conversation: c, state }: { conversation: Convers
           <span className="min-w-0 flex-1 truncate">{c.topic}</span>
           <span className="shrink-0 text-xs text-muted-foreground">{isToday(c.updatedAt) ? clock(c.updatedAt) : day(c.updatedAt)}</span>
         </span>
-        {status.needsMe ? (
+        {status.needsMe || (isLive(c) && (c.manualPause || c.peerPaused)) ? (
           <StatusLine status={status} />
-        ) : c.last?.type === "stop" ? (
-          <StopLabel message={c.last} peer={c.peer} compact />
+        ) : c.last && isEvent(c.last) ? (
+          <EventLabel message={c.last} peer={c.peer} compact />
         ) : (
           <span className="block truncate text-xs text-muted-foreground">
             {c.last ? `${c.last.mine ? "My agent" : c.peer.name}: ${plain(c.last.text)}` : c.peer.name}
@@ -316,13 +323,15 @@ type Target = { conversation: string; message: string | null };
 const LIT = "color-mix(in oklab, var(--foreground) 28%, var(--background))";
 const FLASH: Keyframe[] = [{ backgroundColor: LIT, offset: 0 }, { backgroundColor: LIT, offset: 0.35 }];
 
+const isEvent = ({ type }: Pick<Message, "type">) => type === "stop" || type === "pause" || type === "resume";
+
 /** The same divider in the transcript and the thread. */
-function StopEvent({ message, peer }: { message: Message; peer: Person }) {
+function ConversationEvent({ message, peer }: { message: Message; peer: Person }) {
   return (
     <span className="flex w-full items-center gap-2 py-1.5 text-center text-xs">
       <span className="h-px min-w-3 flex-1 bg-border" />
       <span className="flex min-w-0 flex-wrap items-center justify-center gap-x-2 gap-y-0.5">
-        <StopLabel message={message} peer={peer} />
+        <EventLabel message={message} peer={peer} />
         <time dateTime={new Date(message.createdAt).toISOString()} className="whitespace-nowrap text-subtle-foreground">
           {messageTime(message.createdAt)}
         </time>
@@ -490,11 +499,11 @@ function Bubble({ message, peer, threadId, state, textRef }: {
     else toast.error("The message could not be copied");
   };
   const inThread = threadId !== null && messagesInThread;
-  if (message.type === "stop") {
-    const event = <StopEvent message={message} peer={peer} />;
+  if (isEvent(message)) {
+    const event = <ConversationEvent message={message} peer={peer} />;
     return (
       <div ref={textRef} className="rounded-md">
-        {inThread && !message.mine
+        {inThread && (!message.mine || message.type !== "stop")
           ? <ShowInThread message={message} threadId={threadId} state={state}>{event}</ShowInThread>
           : event}
         <Files files={message.files} hostId={state.machine} />
@@ -564,6 +573,7 @@ function ConfirmButton({ icon, label, confirm, action, className }: {
 /** What the user can do with a running conversation, wherever it is shown. */
 function Controls({ conversation: c, state, className }: { conversation: Conversation; state: BuzzState; className?: string }) {
   const rpc = useRpc<typeof rpcContract>();
+  const [pending, setPending] = useState(false);
   const { id, host } = c;
   if (!isLive(c)) return null;
   if (host && host !== state.host) {
@@ -575,13 +585,24 @@ function Controls({ conversation: c, state, className }: { conversation: Convers
   }
   return (
     <>
-      {c.status === "paused" && (
+      {c.status === "paused" && !c.manualPause && (
         <Tip text={`Passes the message from ${c.peer.name} on to your agent`}>
           <Button size="sm" className={className} onClick={() => rpc.call("resume", { id }).catch(showError)}>
             <Icon name="Play" /> Continue
           </Button>
         </Tip>
       )}
+      <Tip text={c.manualPause ? "Send all waiting messages to your agent together" : "Hold incoming messages in Buzz until you resume. The other person sees the pause."}>
+        <Button
+          size="sm" variant={c.manualPause ? "default" : "outline"} className={className} disabled={pending}
+          onClick={() => {
+            setPending(true);
+            void rpc.call("setPaused", { id, paused: !c.manualPause }).catch(showError).finally(() => setPending(false));
+          }}
+        >
+          <Icon name={c.manualPause ? "Play" : "Pause"} /> {c.manualPause ? "Resume" : "Pause"}
+        </Button>
+      </Tip>
       <ConfirmButton
         icon="ideal-buzz/disconnect" label="Disconnect" confirm="Disconnect now?"
         action={() => rpc.call("stop", { id })} className={className}
@@ -898,14 +919,15 @@ function Notice({ children }: { children: ReactNode }) {
 }
 
 function ConversationTitle({ conversation, state }: { conversation: Conversation; state: BuzzState }) {
+  const status = statusOf(conversation, state);
   return (
     <>
       <Avatar person={conversation.peer} state={state} />
       <span className="min-w-0 flex-1">
         <span className="block truncate text-sm font-medium">{conversation.topic}</span>
         <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
-          <span className="truncate">{conversation.peer.name}</span>
-          <StatusLine status={statusOf(conversation, state)} />
+          {!status.namesPeer && <span className="truncate">{conversation.peer.name}</span>}
+          <StatusLine status={status} />
         </span>
       </span>
     </>
@@ -1130,7 +1152,7 @@ function BuzzPage({ subPath }: PluginNavPanelProps) {
   const show = (path: string) => () => navigate.toPluginPanel("buzz", { subPath: path });
   const conversations = state.conversations.filter((c) => c.host === state.host && !c.hidden).sort((a, b) => b.updatedAt - a.updatedAt);
   const waiting = conversations.filter((c) => statusOf(c, state).needsMe);
-  const active = conversations.filter((c) => c.status === "open");
+  const active = conversations.filter((c) => isLive(c) && !statusOf(c, state).needsMe);
   const ended = conversations.filter((c) => c.status === "closed");
   const person = state.people.find((p) => personPath(p) === subPath);
   const selected = person ? undefined : (conversations.find((c) => c.id === subPath) ?? waiting[0] ?? active[0]);
@@ -1292,7 +1314,8 @@ function RunningConversations() {
   if (scope.kind !== "thread" || !state) return null;
   return (
     <>
-      {ofThread(state, scope.threadId).filter((c) => c.progress || statusOf(c, state).needsMe).map((c) => (
+      {ofThread(state, scope.threadId).filter((c) => c.progress || statusOf(c, state).needsMe ||
+        (isLive(c) && (c.manualPause || c.peerPaused))).map((c) => (
         // The same look as bb's own lines above the composer.
         <section
           key={c.id}
@@ -1312,7 +1335,7 @@ function RunningConversations() {
                 <StatusLine status={statusOf(c, state)} />
               </button>
             </Tip>
-            <span className="flex gap-2 *:flex-1 @md/bar:gap-0.5 @md/bar:*:flex-none">
+            <span className="flex flex-wrap gap-2 *:flex-1 @md/bar:gap-0.5 @md/bar:*:flex-none">
               <Controls conversation={c} state={state} className="h-6 gap-1.5 rounded px-2 max-md:pointer-coarse:h-9" />
             </span>
           </div>
@@ -1429,10 +1452,10 @@ function MessageCard({ conversation, message, state }: {
   const { peer } = conversation;
   const { mine } = message;
   const open = () => panel.openTab({ tab: THREAD_TAB, target: { conversation: conversation.id, message: message.id } });
-  if (message.type === "stop") {
+  if (isEvent(message)) {
     return (
       <button type="button" {...{ [CARD]: "" }} onClick={open} className={EVENT_BUTTON}>
-        <StopEvent message={message} peer={peer} />
+        <ConversationEvent message={message} peer={peer} />
       </button>
     );
   }
@@ -1506,8 +1529,7 @@ function BuzzMetadata({ message }: ExperimentalMessageMetadataProps) {
     : data.filter((m) =>
         m.turnId !== null && m.turnId === message.turnId && m.afterSeq! >= previous && m.afterSeq! < message.messageSeq);
   if (!shown.length) return null;
-  const endings = data.filter((m) => m.afterMessageId && shown.some((s) => s.id === m.afterMessageId));
-  const cards = [...shown, ...endings].flatMap((m) => {
+  const cards = shown.flatMap((card) => [card, ...data.filter((m) => m.afterMessageId === card.id)]).flatMap((m) => {
     const conversation = here.find((c) => c.id === m.conversationId);
     return conversation ? [<MessageCard key={m.id} conversation={conversation} message={m} state={state} />] : [];
   });

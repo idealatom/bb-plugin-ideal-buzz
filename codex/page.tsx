@@ -124,6 +124,26 @@ function Replies({ messages }: { messages: Talk["waiting"] }) {
   ));
 }
 
+function PauseHistory({ events }: Pick<Talk, "events">) {
+  if (!events.length) return null;
+  return (
+    <details class="quiet">
+      <summary>Pause history</summary>
+      {events.map(({ label, at }, i) => (
+        <div key={i}>{label} · <time>{new Date(at).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}</time></div>
+      ))}
+    </details>
+  );
+}
+
+function PauseButton({ talk, act }: { talk: Talk; act: Act }) {
+  return (
+    <Button main={talk.manualPause} run={() => act("buzz_set_paused", { conversation: talk.id, paused: !talk.manualPause })}>
+      {talk.manualPause ? "Resume" : "Pause"}
+    </Button>
+  );
+}
+
 /** What waits for the user: an invitation, or an answer after the agent has reached its limit. */
 function Waiting({ talk, projects, act }: { talk: Talk; projects: Project[]; act: Act }) {
   const [folder, setFolder] = useState<string | null>(null);
@@ -136,6 +156,8 @@ function Waiting({ talk, projects, act }: { talk: Talk; projects: Project[]; act
         <div class="grow">
           <div>{topic}</div>
           <div class="quiet">{invited ? `${talk.with.name} invites you` : `Paused: an answer from ${talk.with.name} is waiting`}</div>
+          {talk.peerPaused && <div class="quiet">{talk.with.name} paused incoming messages</div>}
+          <PauseHistory events={talk.events} />
         </div>
       </div>
       <Replies messages={waiting} />
@@ -149,6 +171,7 @@ function Waiting({ talk, projects, act }: { talk: Talk; projects: Project[]; act
         ) : (
           <>
             <Button main run={() => act("buzz_continue", { conversation: id })}>Continue</Button>
+            <PauseButton talk={talk} act={act} />
             <Button run={() => openThread(thread!)}>Open thread</Button>
             <Button confirm="Disconnect now?" run={() => act("buzz_stop", { conversation: id })}>Disconnect</Button>
           </>
@@ -232,8 +255,8 @@ function Page({ state, projects, act, tab, onTab }: { state: PageState; projects
         <ServerForm name="" act={act} />
       </section>
     );
-  const waiting = conversations.filter(({ status }) => status !== "open");
-  const open = conversations.filter(({ status }) => status === "open");
+  const waiting = conversations.filter(({ status, manualPause }) => status !== "open" && !manualPause);
+  const open = conversations.filter(({ status, manualPause }) => status === "open" || manualPause);
   return (
     <>
       <header class="row">
@@ -285,16 +308,29 @@ function Page({ state, projects, act, tab, onTab }: { state: PageState; projects
           <h2>Conversations</h2>
           {open.length > 0 ? (
             <div class="box">
-              {open.map(({ id, topic, thread, with: peer }) => (
-                <div key={id} class="row">
-                  <button type="button" class="link row grow" title="Open thread" onClick={() => openThread(thread!)}>
-                    <Avatar of={peer} />
-                    <span class="grow">
-                      <div class="title cut">{topic}</div>
-                      <div class="quiet">{peer.name}</div>
-                    </span>
-                  </button>
-                  <Button confirm="Disconnect now?" run={() => act("buzz_stop", { conversation: id })}>Disconnect</Button>
+              {open.map((talk) => (
+                <div key={talk.id}>
+                  <div class="row wrap">
+                    <button type="button" class="link row grow" title="Open thread" onClick={() => openThread(talk.thread!)}>
+                      <Avatar of={talk.with} />
+                      <span class="grow">
+                        <div class="title cut">{talk.topic}</div>
+                        <div class="quiet">{talk.with.name}{talk.peerPaused && " paused incoming messages"}</div>
+                      </span>
+                    </button>
+                    <PauseButton talk={talk} act={act} />
+                    <Button confirm="Disconnect now?" run={() => act("buzz_stop", { conversation: talk.id })}>Disconnect</Button>
+                  </div>
+                  {talk.manualPause && (
+                    <div class="quiet">You paused incoming messages. Resume sends all waiting messages to your agent together.</div>
+                  )}
+                  {talk.manualPause && talk.waiting.length > 0 && (
+                    <details>
+                      <summary>Waiting messages ({talk.waiting.length})</summary>
+                      <Replies messages={talk.waiting} />
+                    </details>
+                  )}
+                  <PauseHistory events={talk.events} />
                 </div>
               ))}
             </div>
@@ -306,7 +342,7 @@ function Page({ state, projects, act, tab, onTab }: { state: PageState; projects
           <section>
             <h2>Ended</h2>
             <div class="box">
-              {ended.map(({ id, topic, thread, label, at, waiting }) => (
+              {ended.map(({ id, topic, thread, label, at, waiting, events }) => (
                 <div key={id} class="row wrap">
                   <div class="grow">
                     {thread
@@ -315,6 +351,7 @@ function Page({ state, projects, act, tab, onTab }: { state: PageState; projects
                         </button>
                       : <div>{topic}</div>}
                     <div class="quiet">{label}</div>
+                    <PauseHistory events={events} />
                     {waiting.length > 0 && (
                       <details>
                         <summary class="quiet">Messages your agent didn’t receive ({waiting.length})</summary>

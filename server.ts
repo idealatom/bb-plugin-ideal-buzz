@@ -4,9 +4,9 @@ import { basename, isAbsolute, join } from "node:path";
 import { userInfo } from "node:os";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
-import { BuzzClient, STEP, parseInvite, parsePicture, type Incoming, type Member, type Profile, type RemoteFile, type Report } from "./buzz.js";
+import { BuzzClient, STEP, parseInvite, parsePicture, pauseMessage, type Incoming, type Member, type Profile, type RemoteFile, type Report } from "./buzz.js";
 import { rpcContract, terms, type Conversation, type DefaultTerms } from "./contract.js";
-import { DEFAULT_RULES, REPORTING, conversationPrompt, heading, stopLabel, stopText, type PromptMessage } from "./prompts.js";
+import { DEFAULT_RULES, REPORTING, SENT_WHILE_PAUSED, conversationPrompt, heading, stopLabel, stopText, type PromptMessage } from "./prompts.js";
 import { Store, shared, type ConversationRow, type MessageRow, type StoredFile } from "./store.js";
 
 export { rpcContract };
@@ -221,7 +221,7 @@ export default async function plugin(bb: BbPluginApi) {
       if (store.close(id)) await notify(id, stopLabel(nameOf(row.peer, row.host), stop.text), row.topic, work_thread_id ?? undefined);
       return;
     }
-    if (!work_thread_id || row.status === "invited") return;
+    if (!work_thread_id || row.status === "invited" || store.pauses(id, me).manualPause) return;
     const { messageLimit } = store.terms(row.peer);
     if (messageLimit > 0 && (await sentAlone({ ...row, work_thread_id })) >= messageLimit) {
       if (row.status === "paused") return;
@@ -356,7 +356,7 @@ export default async function plugin(bb: BbPluginApi) {
     const row = existing(id);
     if (row.status !== "invited") throw new Error("This invitation is no longer pending.");
     connectionOf(row);
-    const incoming = store.messages(id).filter((m) => m.author === row.peer);
+    const incoming = store.messages(id, true).filter((m) => m.type === "start" || m.type === "say");
     const thread = await bb.sdk.threads.spawn({
       projectId,
       title: `${nameOf(row.peer)}: ${row.topic}`,
@@ -692,7 +692,7 @@ export default async function plugin(bb: BbPluginApi) {
         const sent = await active.post(id, { type: "say", text: message, files: attached });
         store.addMessage(id, { ...sent, files: attached }, true, anchor);
         setNextMove(threadId, waiting_for);
-        return text("Sent.");
+        return text(store.pauses(id, me).peerPaused ? SENT_WHILE_PAUSED : "Sent.");
       })).catch(failure);
     },
   });
@@ -700,7 +700,8 @@ export default async function plugin(bb: BbPluginApi) {
   // ---- The app ----
 
   function view(row: ConversationRow): Conversation {
-    const { count, last } = store.activity(row.id);
+    const { count, last, waiting } = store.activity(row.id);
+    const { manualPause, peerPaused } = store.pauses(row.id, me);
     return {
       id: row.id,
       host: row.host,
@@ -709,9 +710,10 @@ export default async function plugin(bb: BbPluginApi) {
       rules: row.rules,
       direction: row.direction,
       status: row.status,
+      manualPause, peerPaused, waiting,
       hidden: row.hidden === 1,
       threadId: row.work_thread_id,
-      progress: row.host === host && row.status === "open" ? store.progress(row.id, me) : null,
+      progress: row.host === host && row.status === "open" && !manualPause ? store.progress(row.id, me) : null,
       messageCount: count,
       last: last && { mine: last.author === me, type: last.type, text: last.text },
       updatedAt: last?.created_at ?? row.created_at,
@@ -818,6 +820,19 @@ export default async function plugin(bb: BbPluginApi) {
       await disconnect(id);
       return { ok: true as const };
     },
+    async setPaused({ id, paused }) {
+      await ready();
+      return inOrder(id, async () => {
+        const row = existing(id);
+        if (row.status !== "open" && row.status !== "paused") throw new Error("This conversation is not active.");
+        if (store.pauses(id, me).manualPause !== paused) {
+          const event = await connectionOf(row).post(id, pauseMessage(paused));
+          store.addMessage(id, event, true);
+          if (!paused) await deliver(id);
+        }
+        return { ok: true as const };
+      });
+    },
     async clear({ ids }) {
       for (const id of ids) if (existing(id).status === "closed") store.update(id, { hidden: 1 });
       changed();
@@ -826,7 +841,7 @@ export default async function plugin(bb: BbPluginApi) {
     async resume({ id }) {
       return inOrder(id, async () => {
         const row = existing(id);
-        if (row.status !== "paused") throw new Error("This conversation is not paused.");
+        if (row.status !== "paused" || store.pauses(id, me).manualPause) throw new Error("This conversation is not paused by its limit.");
         connectionOf(row);
         store.update(id, { continued_at: Date.now() });
         await deliver(id);

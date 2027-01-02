@@ -178,7 +178,8 @@ export class Store {
 
   /** False when the message is already here: the relay repeats history on every connect. */
   addMessage(conversationId: string, message: Incoming, mine: boolean, anchor?: { turnId: string; seq: number }): boolean {
-    const step = message.type === "stop" ? STEP.done : mine ? STEP.sent : STEP.delivered;
+    const pauseEvent = message.type === "pause" || message.type === "resume";
+    const step = message.type === "stop" || pauseEvent ? STEP.done : mine ? STEP.sent : STEP.delivered;
     const result = this.#db
       .prepare(
         `INSERT OR IGNORE INTO messages (id, conversation_id, author, type, text, files, created_at, handled, turn_id, after_seq, step, reported)
@@ -186,10 +187,28 @@ export class Store {
       )
       .run(
         message.id, conversationId, message.author, message.type, message.text,
-        JSON.stringify(message.files), message.createdAt, mine ? 1 : 0,
-        anchor?.turnId ?? null, anchor?.seq ?? null, step, message.type === "stop" ? step : STEP.sent,
+        JSON.stringify(message.files), message.createdAt, mine || pauseEvent ? 1 : 0,
+        anchor?.turnId ?? null, anchor?.seq ?? null, step, step === STEP.done ? step : STEP.sent,
       );
+    if (result.changes && mine && message.type === "resume") {
+      this.#db.prepare(
+        "UPDATE conversations SET continued_at = ?, status = 'open' WHERE id = ? AND status IN ('open','paused') AND continued_at < ?",
+      ).run(message.createdAt, conversationId, message.createdAt);
+    }
     return result.changes > 0;
+  }
+
+  /** A manual pause belongs to its author. The other side can never lift it. */
+  pauses(id: string, me: string) {
+    const events = this.#db.prepare(
+      `SELECT author, type, created_at FROM messages WHERE conversation_id = ? AND type IN ('pause','resume')
+       ORDER BY created_at DESC, seq DESC`,
+    ).all(id) as { author: string; type: "pause" | "resume"; created_at: number }[];
+    return {
+      manualPause: events.find((m) => m.author === me)?.type === "pause",
+      peerPaused: events.find((m) => m.author !== me)?.type === "pause",
+      events,
+    };
   }
 
   threadMessages(threadId: string, me: string): ThreadMessage[] {
@@ -203,8 +222,8 @@ export class Store {
     return rows.map(({ author, files, handled, ...row }) => {
       const mine = author === me;
       // Older disconnects were delivered as turns and already have a row of their own.
-      const silent = row.type === "stop" && !mine && !handled;
-      if (row.type !== "stop" && (mine ? row.turnId !== null : handled)) lastCard.set(row.conversationId, row.id);
+      const silent = row.type === "pause" || row.type === "resume" || (row.type === "stop" && !mine && !handled);
+      if ((row.type === "say" || row.type === "start") && (mine ? row.turnId !== null : handled)) lastCard.set(row.conversationId, row.id);
       return {
         ...row, mine,
         afterMessageId: silent ? lastCard.get(row.conversationId) ?? null : null,
@@ -299,7 +318,7 @@ export class Store {
   progress(conversationId: string, me: string): Conversation["progress"] {
     if (this.unfinished(conversationId, me).length > 0) return "mine";
     const rows = this.#db
-      .prepare("SELECT author, step FROM messages WHERE conversation_id = ? ORDER BY seq DESC")
+      .prepare("SELECT author, step FROM messages WHERE conversation_id = ? AND type NOT IN ('pause','resume') ORDER BY seq DESC")
       .all(conversationId) as Pick<MessageRow, "author" | "step">[];
     // It may go on after it has answered.
     if (rows.some(({ author, step }) => author === me && step === STEP.working)) return "theirs";
@@ -321,10 +340,11 @@ export class Store {
     const row = this.#db
       .prepare(
         `SELECT author, type, substr(text, 1, 200) AS text, created_at,
-           (SELECT count(*) FROM messages WHERE conversation_id = @id) AS count
+           (SELECT count(*) FROM messages WHERE conversation_id = @id) AS count,
+           (SELECT count(*) FROM messages WHERE conversation_id = @id AND handled = 0 AND type = 'say') AS waiting
          FROM messages WHERE conversation_id = @id ORDER BY seq DESC LIMIT 1`,
       )
-      .get({ id }) as (Last & { count: number }) | undefined;
-    return { count: row?.count ?? 0, last: row ?? null };
+      .get({ id }) as (Last & { count: number; waiting: number }) | undefined;
+    return { count: row?.count ?? 0, waiting: row?.waiting ?? 0, last: row ?? null };
   }
 }
