@@ -7,7 +7,7 @@ import { z } from "zod";
 import { BuzzClient, STEP, parseInvite, parsePicture, type Incoming, type Member, type Profile, type RemoteFile, type Report } from "./buzz.js";
 import { rpcContract, terms, type Conversation, type DefaultTerms } from "./contract.js";
 import { RecentPeers } from "./presence.js";
-import { DEFAULT_RULES, REPORTING, conversationPrompt, heading, type PromptMessage } from "./prompts.js";
+import { DEFAULT_RULES, REPORTING, conversationPrompt, heading, stopLabel, stopText, type PromptMessage } from "./prompts.js";
 import { Store, shared, type ConversationRow, type MessageRow, type StoredFile } from "./store.js";
 
 export { rpcContract };
@@ -201,7 +201,7 @@ export default async function plugin(bb: BbPluginApi) {
 
   async function incomingInput(row: ConversationRow, batch: MessageRow[]) {
     const messages: PromptMessage[] = [];
-    for (const m of batch) messages.push({ type: m.type, text: m.text, files: await fetchFiles(row, m) });
+    for (const m of batch) messages.push({ text: m.text, files: await fetchFiles(row, m) });
     const peer = nameOf(row.peer);
     const part = (text: string) => ({ type: "text" as const, text, mentions: [] });
     return [
@@ -223,12 +223,18 @@ export default async function plugin(bb: BbPluginApi) {
   async function deliver(id: string) {
     const row = existing(id);
     const { work_thread_id } = row;
-    if (!work_thread_id || row.status === "closed" || row.status === "invited") return;
+    if (row.status === "closed") return;
     const fresh = store.messages(id, true);
     if (!fresh.length) return;
-    const ended = fresh.some((m) => m.type === "stop");
+    // Keep any waiting messages in the transcript. Closing never releases them into a turn.
+    const stop = fresh.find((m) => m.type === "stop");
+    if (stop) {
+      if (store.close(id)) await notify(id, stopLabel(nameOf(row.peer, row.host), stop.text), row.topic, work_thread_id ?? undefined);
+      return;
+    }
+    if (!work_thread_id || row.status === "invited") return;
     const { messageLimit } = store.terms(row.peer);
-    if (messageLimit > 0 && !ended && (await sentAlone({ ...row, work_thread_id })) >= messageLimit) {
+    if (messageLimit > 0 && (await sentAlone({ ...row, work_thread_id })) >= messageLimit) {
       if (row.status === "paused") return;
       // Before the agent wakes up, or its turn would be paid for whether the user continues or not.
       store.update(id, { status: "paused" });
@@ -241,7 +247,7 @@ export default async function plugin(bb: BbPluginApi) {
     });
     const messages = fresh.map((m) => m.id);
     store.markHandled(messages);
-    store.update(id, { status: ended ? "closed" : "open" });
+    store.update(id, { status: "open" });
     if (sent.delivery === "queued") queued.set(sent.queuedMessage.id, { id, messages });
     else advance(id, messages, STEP.working);
   }
@@ -399,19 +405,15 @@ export default async function plugin(bb: BbPluginApi) {
 
   /** Tells the other person that the conversation is over. */
   async function sendStop(row: ConversationRow): Promise<void> {
-    const text = row.status === "invited" ? "Declined." : "Disconnected by the user.";
+    const text = stopText(row.status === "invited");
     store.addMessage(row.id, await connectionOf(row).post(row.id, { type: "stop", text }), true);
-  }
-  function close(id: string): void {
-    store.markHandled(store.messages(id, true).map((m) => m.id));
-    store.update(id, { status: "closed" });
   }
   const disconnect = (id: string) =>
     inOrder(id, async () => {
       const row = existing(id);
       if (row.status === "closed") return;
       await sendStop(row);
-      close(id);
+      store.close(id);
     });
   // Nobody reads such a thread any more, so the other side should not keep writing to it.
   // Without a connection to the conversation's server, `catchUp` does it later.
@@ -474,7 +476,8 @@ export default async function plugin(bb: BbPluginApi) {
       const anchor = message.type === "start" ? starting.get(channel)?.anchor : undefined;
       if (!store.addMessage(channel, message, message.author === me, anchor)) continue;
       if (message.type !== "stop") continue;
-      if (row.status === "invited" || message.author === me) close(channel);
+      // No alert for our own echo or an invitation already withdrawn when first seen.
+      if (message.author === me || isNew) store.close(channel);
       break;
     }
     for (const { message, author, step } of reports)
@@ -533,7 +536,7 @@ export default async function plugin(bb: BbPluginApi) {
       onSignIn = null;
       const peers = new RecentPeers(() => bb.rpc.experimental_invalidate(["presence"]));
       recent = peers;
-      active.watchMembers((next) => {
+      void active.watchMembers((next) => {
         if (!current() || recent !== peers) return;
         members = next;
         peers.setMembers(next);
@@ -731,7 +734,7 @@ export default async function plugin(bb: BbPluginApi) {
       threadId: row.work_thread_id,
       progress: row.host === host && row.status === "open" ? store.progress(row.id, me) : null,
       messageCount: count,
-      last: last && { mine: last.author === me, text: last.text },
+      last: last && { mine: last.author === me, type: last.type, text: last.text },
       updatedAt: last?.created_at ?? row.created_at,
     };
   }
@@ -805,7 +808,7 @@ export default async function plugin(bb: BbPluginApi) {
         if (host !== left || status === "closed") continue;
         await inOrder(id, async () => {
           await sendStop(existing(id)).catch((error: Error) => bb.log.warn(`Left without telling the other person: ${error.message}`));
-          close(id);
+          store.close(id);
         });
       }
       const rest = servers.filter((server) => server !== left);

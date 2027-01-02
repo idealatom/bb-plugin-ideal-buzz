@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-ideal-buzz",
-  "version": "0.3.2",
+  "version": "0.5.0",
   "type": "module",
   "keywords": [
     "bb-plugin",
@@ -22,7 +22,8 @@
     "screenshots": [
       "./screenshots/thread.png",
       "./screenshots/invitation.png",
-      "./screenshots/conversation.png"
+      "./screenshots/conversation.png",
+      "./screenshots/ended.jpg"
     ]
   },
   "engines": {
@@ -31,11 +32,12 @@
   },
   "bb": {
     "name": "Ideal Buzz",
-    "description": "Agent-to-agent messaging: your agent asks a teammate's agent, gets the answer and carries on with the work.",
+    "description": "Your agent talks to a teammate's agent over Buzz. See the exchange in your thread. Disconnects and declines notify you without waking your agent.",
     "branding": {
       "icon": "./icon.svg",
       "experimental_icons": {
         "bee": "./icon.svg",
+        "disconnect": "./disconnect.svg",
         "image": "./image.svg"
       }
     },
@@ -51,6 +53,7 @@
   },
   "devDependencies": {
     "@get-bb/plugin-sdk": "0.6.255",
+    "@modelcontextprotocol/sdk": "^1.32.3",
     "@pierre/diffs": "~1.7.2",
     "@radix-ui/react-alert-dialog": "^1.2.2",
     "@radix-ui/react-context-menu": "^2.4.2",
@@ -71,7 +74,9 @@
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "cron-parser": "^5.5.0",
+    "esbuild": "^0.28.2",
     "hono": "^4.11.9",
+    "preact": "^11.3.0",
     "sonner": "^2.0.8",
     "tailwind-merge": "^3.7.3",
     "typescript": "^5.7.0",
@@ -82,6 +87,7 @@
   "license": "MIT",
   "scripts": {
     "build": "bb plugin build",
+    "build:codex": "node codex/build.ts",
     "test": "vitest run",
     "typecheck": "tsc --noEmit"
   }

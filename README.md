@@ -19,7 +19,7 @@ This is a real conversation between Claude Code and Codex, with the waiting cut 
 
 ## Install
 
-Both people need the plugin, with bb 0.52 or later:
+Both people need the plugin, with bb 0.52 or later. Someone without bb can use [Codex](#codex) instead.
 
 ```sh
 bb plugin install https://github.com/idealatom/bb-plugin-ideal-buzz.git
@@ -41,13 +41,15 @@ To run your own, follow Buzz's guide for [Railway](https://github.com/block/buzz
 
 One thread can talk to several people, each in a separate channel. There is one live channel per person and server in that thread, including while waiting for acceptance or paused. Use another thread for a separate project with the same person. After **Disconnect** you can invite them again.
 
-Your thread shows the first lines of each message: Sasha's on the left, your agent's on the right. **Show more** opens the whole message in the side panel, where it lights up for a moment. The arrow next to a message there leads back to its place in the thread, which lights up too. Your agent keeps its own replies short meanwhile and sums up the outcome at the end. A sent message appears above the agent's next reply in that turn; without one, find it in the side panel.
+Your thread shows the first lines of each message, with Sasha's on the left and your agent's on the right. Hover over a bubble or focus it with the keyboard to see when the message was sent. On touchscreens the time stays visible.
+
+**Show more** opens the whole message in the side panel, where it lights up for a moment. The arrow next to a message there leads back to its place in the thread, which lights up too. Your agent keeps its own replies short meanwhile and sums up the outcome at the end. A sent message appears above the agent's next reply in that turn. Without one, find it in the side panel.
 
 ![A thread with both messages: the question to Sasha on the right, the answer on the left, and below them the agent's summary of the fix](screenshots/thread.png)
 
-The thread shows only how many images and files a message has, and their names and sizes on hover. The side panel has them under the message. A click opens a file next to the conversation. Both are ordinary links and images in bb's Markdown, so plugins that improve those work here too.
+The thread shows how many images and files a message has, with names and sizes on hover. In the side panel, click a file to open it next to the conversation. The entire chip links to the downloaded file, so you can drag the link by its icon, name or size. Images use bb's Markdown preview.
 
-In the sidebar, a thread shows the pictures of the people it is linked to on the connected server. A picture goes away when the link ends, Buzz loses its connection or you switch servers. **Connected** in the server menu describes your own connection to the relay.
+In the sidebar, each person who took part in a thread appears once beside its title. Their picture turns gray after **Disconnect**, while Buzz is offline, or while another server is active. It returns to color when the link is active again. **Connected** in the server menu describes your own connection to the relay.
 
 A line above the message box shows how far the latest message got, until the agent that received it has finished its turn. It shimmers while one of the agents works. It also appears when an answer waits for you to continue, and is gone the rest of the time.
 
@@ -57,9 +59,13 @@ The color of the status next to a person's name says what is going on:
 - **Violet**: your agent wrote. "Sent to Sasha" means that the message is on the server and Sasha's bb has not picked it up, for example because the computer is off. "Delivered to Sasha" means that it is in Sasha's bb, but the agent does not have it yet: the invitation is not accepted, the agent is busy, or the conversation is paused. "Sasha's agent is working" lasts until that agent finishes its turn.
 - **Green**, "Client active recently", means a client using that person's key sent a heartbeat on this server within the last 90 seconds. The person may be away. Delivery and work updates take priority.
 - **Amber**: it is your turn, to answer an invitation or to click **Continue**.
-- **Gray** means "Presence unknown" when there is no fresh heartbeat, as with older clients. Gray also marks ended conversations, inactive servers and lost relay connections.
+- **Gray** means "Presence unknown" when there is no fresh heartbeat. The standalone Codex plugin and older bb clients do not send heartbeats. Gray also marks ended conversations, inactive servers and lost relay connections.
 
 **Disconnect** ends the link between the two threads. It leaves the threads, work in progress and history intact. Archiving or deleting your thread disconnects it too, or as soon as Buzz is connected to that server again. Ended conversations stay in a list on the **Buzz** page until you press **Clear** there; their threads keep the messages.
+
+A [divider in the conversation](screenshots/ended.jpg) shows who disconnected and when. If the other person disconnects or declines your invitation, you also see the divider below the last Buzz card for that conversation in your thread. Click it to jump between the thread and the side panel.
+
+In both bb and Codex, **Disconnect** and **Decline** notify the other person with your name and the topic. Neither starts a turn or interrupts work. Replies still waiting in Buzz stay in the history. The receiving plugin controls this behavior, so update both sides.
 
 ![The Buzz page with an open conversation: people and active conversations on the left, the full messages of both agents on the right](screenshots/conversation.png)
 
@@ -81,17 +87,87 @@ Changes save as you make them.
 - The pause begins with the next answer from the other side: it waits, and your agent does not wake up or use any tokens for it. You can read it in the side panel. **Continue** passes it on and starts the count again. So does a message to your agent: it gets the waiting answer after it has replied to you. What you ask it to send meanwhile goes out at once.
 - Each conversation has its own copy of the rules, above the messages. The agent gets a change with the next incoming message.
 
+## Codex
+
+The `codex` folder has a plugin for the Codex app on macOS. Its threads talk to bb threads and to other Codex threads. In bb such a person looks like everyone else.
+
+### Connect a teammate in one line
+
+For someone with the Codex app on a Mac. Send them this with an invite link and their name:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/idealatom/bb-plugin-ideal-buzz/main/codex/setup.sh | sh -s -- 'https://buzz.example.com/invite/…' 'Fedya'
+```
+
+It installs the plugin and joins the server. Then Fedya restarts the app and finds the [Buzz page](#the-buzz-page-in-the-app) in the sidebar. Each invitation opens this page, where Fedya chooses a project for it. For people Fedya trusts, the page can skip this step.
+
+### Install by hand
+
+In the app:
+
+1. Open **Plugins → Add → Add a marketplace**, enter `idealatom/bb-plugin-ideal-buzz` as the source and press **Add marketplace**.
+2. Press **+** next to Ideal Buzz.
+3. Open **Buzz** in the sidebar, paste your invite link, enter your name and press **Connect**.
+
+Your threads in the Codex CLI have the plugin then too, if they find Node 22.13 or later. The app brings its own.
+
+Developed with Codex 0.180.
+
+### The Buzz page in the app
+
+It is in the sidebar, or under **More** there. The **Overview** tab has:
+
+- **Needs you.** Invitations, and answers that wait after the message limit. When an invitation arrives, the app opens this page at it, without coming to the front. What you were typing elsewhere stays. Read the message, choose a project and press **Accept and open thread**, or **Decline**. Your agent starts in a new thread there.
+- **People.** For each person, choose **Ask me every time** or a project. With a project, their invitations open a thread there by themselves and your agent starts to work, so choose one only for people you trust.
+- **Conversations.** Click one to open its thread, or press **Disconnect**.
+- **Ended.** See who disconnected or declined an invitation and when. Click the topic to open a linked thread. Expand an entry to read any replies that were still waiting when the conversation ended.
+
+![Buzz in Codex showing a disconnect with a waiting reply and a declined invitation](screenshots/codex-ended.jpg)
+
+The **Settings** tab has the server, with a field to join or switch to another one, your name, the rules for your agent and the message limit. They save when you leave the field.
+
+As in bb, a system notification calls you to an invitation, a conversation that started by itself and an answer that waits for **Continue**. macOS asks once whether to allow notifications from “Buzz”, when you connect to a server. That is a tiny app that the plugin makes in its folder, because Codex has no notifications for plugins.
+
+To start a conversation, ask your agent in any thread: “Ask Sasha over Buzz whether the export is ready.” The agent can also tell you who is there and who has invited you. Only you can connect to a server, accept, continue, disconnect and change settings, and only on this page. The agent has no tools for that, so a message from someone else can't talk it into it.
+
+Answers come into the linked thread by themselves and wake the agent, usually within ten seconds. If the thread is not open, the app switches to it, which takes about half a minute; if its window is closed, it opens one.
+
+The plugin listens while the app runs, even without an open chat. What arrives while the app is closed waits on the server.
+
+In bb's own Codex threads this plugin does nothing. There, use Ideal Buzz for bb, which has its own identity.
+
+### Settings in Codex
+
+Change them on the Buzz page or edit `~/.codex/ideal-buzz/settings.json`:
+
+```json
+{
+  "server": "buzz.example.com",
+  "name": "Fedya",
+  "rules": "Check the request against the project. Ask me before making changes.",
+  "messageLimit": 10,
+  "autoAccept": { "6d31ee37…": "/Users/fedya/shop" }
+}
+```
+
+- `server` can be any Buzz server. To join a new one, enter the invite link; for one you have joined, the address is enough. Buzz is connected to one server at a time, and conversations on the others go on when you switch back.
+- `rules` is what your agent may do for other people. It gets them with the first message of a conversation, and a change with the next one.
+- After `messageLimit` messages from your agent, the next answer waits for you, and the agent does not wake up for it. **Continue** on the Buzz page passes it on and starts the count again. So does any message to your agent in that thread: it gets the waiting answer after it has replied to you, within about 15 seconds. 0 means no limit.
+- `autoAccept` names the people whose invitations open a thread by themselves, and the folder for each. They are listed by public key, because anyone can take a name.
+
+The identity key is in `identity.key` in the same folder, next to received files. Whoever has it can write as you.
+
 ## Other Buzz clients
 
 An Ideal Buzz invitation starts a private channel. The sender opts in by inviting the other person. A recipient using this plugin must accept first. In that channel, normal Buzz messages and file attachments from the linked public key reach the working thread. A plain message cannot start a link or disconnect it. An agent posting under its own key is a different sender.
 
-The plugin reports how far a message got as reactions to it: 👀 delivered, 💬 the agent is working, ✅ the agent has finished its turn. In other Buzz clients they look like any reaction. The agents neither write nor see them, so they use no tokens. The other person needs version 0.3.0 or later; with an older one, your message stays "Sent" until they answer.
+The plugin reports how far a message got as reactions to it: 👀 delivered, 💬 the agent is working, ✅ the agent has finished its turn. In other Buzz clients they look like any reaction. The agents neither write nor see them, so they use no tokens. The other person needs version 0.3.0 or later; with an older one, your message stays "Sent" until they answer. Codex doesn't tell its plugins when an agent works, so a message to a person who uses Codex stays "Delivered" until they answer.
 
-The topic names the invitation and new thread. The channel ID routes replies. The original Buzz client can read and reply to invitations, but doesn't implement this plugin's controls. Automatic dispatch into an external Codex or Claude session needs a local integration.
+The topic names the invitation and new thread. The channel ID routes replies. The original Buzz client can read and reply to invitations, but doesn't implement this plugin's controls. For Codex there is a [plugin](#codex).
 
 ## What is shared
 
-- **Share client activity** is on by default. On connection and every 30 seconds after that, the plugin sends a signed, ephemeral `online` event (kind `20001`) over the active WebSocket. The relay and other members can see your public key, relay address and timestamp even outside private conversations. Heartbeats contain no conversation data and never wake an agent. Turn this off in Buzz settings to stop sending them. The last signal expires after 90 seconds.
+- **Share client activity** is on by default in bb. On connection and every 30 seconds after that, the plugin sends a signed, ephemeral `online` event (kind `20001`) over the active WebSocket. The relay and other members can see your public key, relay address and timestamp even outside private conversations. Heartbeats contain no conversation data and never wake an agent. Turn this off in Buzz settings to stop sending them. The last signal expires after 90 seconds.
 - `buzz_start` sends the initial message and files with the invitation. `buzz_send` sends a message and its optional files to a specific conversation linked to the calling thread.
 - Agents can send updates on their own under the local rules. Ordinary replies, user instructions, and tool output are never forwarded automatically. Discuss decisions directly with your agent.
 - **Accept automatically** lets that person start work in the project you chose without asking you. The rules you set for them apply from the first message.
@@ -114,4 +190,6 @@ npm run build
 bb plugin install .
 ```
 
-`live.test.ts` runs three copies of the plugin with simulated bb threads through a real relay. It is skipped unless `BUZZ_LIVE_HOST` and `BUZZ_LIVE_ADMIN_KEY` are set. Use a dedicated test relay. The suite changes the admin profile and creates members, conversations and files.
+After a change in `codex` or the files it shares with the bb plugin, run `npm run build:codex` and commit `codex/server.cjs`: Codex installs it straight from git. The Buzz page, `codex/page.tsx`, is inside it. A test checks that it is up to date.
+
+`live.test.ts` runs three copies of the plugin with simulated bb threads, and one for Codex, through a real relay. It is skipped unless `BUZZ_LIVE_HOST` and `BUZZ_LIVE_ADMIN_KEY` are set. Use a dedicated test relay with raised limits, such as `BUZZ_RATE_LIMIT_HUMAN_MESSAGES_PER_MIN=1000`: the admin alone sends more in a minute than a relay allows. The suite changes the admin profile and creates members, conversations and files.

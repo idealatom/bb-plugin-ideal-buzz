@@ -139,7 +139,8 @@ export class BuzzClient {
 
     let lastError = "connection lost";
     const closed = new Promise<string>((resolve) => {
-      ws.on("error", (error) => (lastError = error.message));
+      // With several addresses to try, only the error of each one says what happened.
+      ws.on("error", (error) => (lastError = error instanceof AggregateError ? error.errors[0].message : error.message));
       ws.on("close", () => {
         clearTimeout(silence);
         this.#stopPresence();
@@ -227,7 +228,7 @@ export class BuzzClient {
         // This relay refuses what it already has.
         if (ok || detail.startsWith("duplicate:")) resolve(detail);
         else if (ok === null && event.kind === KIND.message)
-          reject(new Error(`${detail}. The message may have arrived all the same: if so, the Buzz panel shows it once Buzz is connected again. Do not repeat it before that is clear.`));
+          reject(new Error(`${detail}. The message may have arrived all the same: if so, the conversation in Buzz shows it after the next connection. Do not repeat it before that is clear.`));
         else reject(new Error(detail));
       };
       this.#acks.set(event.id, settle);
@@ -291,8 +292,8 @@ export class BuzzClient {
     this.sharePresence(false);
   }
 
-  watchMembers(on: (members: Member[]) => void): void {
-    void this.#subscribe("members", [{ kinds: [KIND.members] }], (events) => {
+  watchMembers(on: (members: Member[]) => void): Promise<void> {
+    return this.#subscribe("members", [{ kinds: [KIND.members] }], (events) => {
       const latest = events.at(-1)!;
       on(
         latest.tags
