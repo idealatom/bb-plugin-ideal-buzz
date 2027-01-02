@@ -266,7 +266,8 @@ describe.skipIf(!host || !adminKey)("people over a real relay", () => {
     await alice.rpc("stop", { id });
     await eventually(async () =>
       expect((await peter.rpc("state")).conversations.find((c: any) => c.id === id).status).toBe("closed"));
-    expect(peter.sent.at(-1)?.threadId).toBe(threadId);
+    expect(peter.sent.filter((m) => m.threadId === threadId)).toHaveLength(0);
+    expect((await peter.rpc("messages", { id })).messages.at(-1)).toMatchObject({ type: "stop", mine: false });
     expect(peter.stopped).toHaveLength(0);
   });
 
@@ -280,7 +281,9 @@ describe.skipIf(!host || !adminKey)("people over a real relay", () => {
       id = found.id;
     });
     await alice.rpc("stop", { id });
-    await eventually(() => expect(peter.sent.at(-1)).toMatchObject({ threadId: "p-main", text: expect.stringContaining("disconnected") }));
+    await eventually(async () =>
+      expect((await peter.rpc("state")).conversations.find((c: any) => c.id === id).status).toBe("closed"));
+    expect(peter.sent.filter((m) => m.threadId === "p-main")).toHaveLength(0);
   });
 
   it("delivers after a reconnect what was sent meanwhile", async () => {
@@ -390,7 +393,8 @@ describe.skipIf(!host || !adminKey)("people over a real relay", () => {
       await alice.answer("to-codex", "Waiting for the answer");
       await shows("delivered");
       await alice.rpc("stop", { id });
-      await eventually(() => expect(queued.at(-1)?.text).toContain("This person disconnected"));
+      await eventually(async () => expect((await sending.status(brief)).conversations).toHaveLength(0));
+      expect(queued).toHaveLength(2);
 
       // The copy that starts it is not the one that hears the answer.
       const own = await sending.start("c2", { to: "Alice", topic: "From Codex", message: "Hi from Codex", files: [] });
@@ -401,7 +405,8 @@ describe.skipIf(!host || !adminKey)("people over a real relay", () => {
       await sending.disconnect(own);
       await eventually(async () =>
         expect((await alice.rpc("state")).conversations.find((c: any) => c.id === own).status).toBe("closed"));
-      expect(queued).toHaveLength(4);
+      expect(queued).toHaveLength(3);
+      expect(alice.sent.filter((m) => m.threadId === threadId)).toHaveLength(0);
 
       await sending.autoAccept("Alice", project);
       await alice.tool("to-codex", "buzz_start", { to: codexName, topic: "By itself", message: "No one has to accept" });

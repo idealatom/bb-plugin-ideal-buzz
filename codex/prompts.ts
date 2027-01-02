@@ -17,9 +17,7 @@ export const heading = (peer: string, { topic }: ConversationRow) => `${HEADING}
  * `row.rules` is what this agent was told before. Codex keeps the instructions from when it started the plugin, so a change cannot go there.
  */
 export function incomingPrompt(peer: string, row: ConversationRow, messages: PromptMessage[], rules: string): string {
-  const next = messages.some((m) => m.type === "stop")
-    ? "This person disconnected. Do not reply over Buzz."
-    : `Not from your user. Answer with buzz_send, conversation "${row.id}".${
-      rules === row.rules ? "" : `\n\nYour user's rules for requests from other people:\n${rules || "None"}`}`;
+  const next = `Not from your user. Answer with buzz_send, conversation "${row.id}".${
+    rules === row.rules ? "" : `\n\nYour user's rules for requests from other people:\n${rules || "None"}`}`;
   return `${heading(peer, row)}\n\n${fence(messages)}\n\n${next}`;
 }

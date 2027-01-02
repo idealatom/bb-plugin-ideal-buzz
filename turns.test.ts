@@ -792,7 +792,7 @@ it("counts only the messages since the user last wrote to the agent, and a pause
   expect(await answer("Two since then")).toBe("paused");
 });
 
-it("can still be continued when passing the answer on fails, and hears of a disconnect during the pause", async () => {
+it("keeps a paused answer in history when the peer disconnects, even after a failed Continue", async () => {
   const c = await conversation({ messageLimit: 1 });
   await c.accept();
   await c.share("one");
@@ -801,9 +801,14 @@ it("can still be continued when passing the answer on fails, and hears of a disc
   c.send.mockRejectedValueOnce(new Error("bb is busy"));
   await expect(c.resume()).rejects.toThrow("bb is busy");
   expect((await c.state()).status).toBe("paused");
+  c.send.mockClear();
   relay.deliver([incoming("peter", "stop", "Disconnected by the user.")]);
   await vi.waitFor(async () => expect((await c.state()).status).toBe("closed"));
-  expect(JSON.stringify(c.send.mock.lastCall)).toContain("Answer");
+  await c.idle("Working on something else");
+  expect(c.send).not.toHaveBeenCalled();
+  const transcript = await c.threadMessages() as Message[];
+  expect(transcript).toMatchObject([{}, {}, { text: "Answer" }, { type: "stop", afterMessageId: transcript[1]!.id }]);
+  expect(c.notifications().at(-1)).toEqual({ title: "Peter disconnected", body: "Topic", threadId: "work" });
 });
 
 it("calls the user for an answer that has to wait while the agent is still at work", async () => {
@@ -826,19 +831,41 @@ it("allows unlimited updates when the limit is zero", async () => {
   expect(relay.posted).toHaveLength(12);
 });
 
-it("receives a disconnect without stopping or archiving the working thread", async () => {
+it("notifies once on disconnect without sending, stopping or archiving the working thread", async () => {
   const c = await conversation();
   await c.accept();
+  await c.active(true);
+  const stop = incoming("peter", "stop", "End");
+  const seen = c.notifications().length;
   relay.deliver([
-    incoming("peter", "stop", "End"),
+    stop,
     { ...incoming("peter", "say", "After disconnect"), plain: true, createdAt: Date.now() },
   ]);
   await vi.waitFor(async () => expect((await c.state()).status).toBe("closed"));
-  expect(c.send).toHaveBeenCalledTimes(1);
-  expect(JSON.stringify(c.send.mock.calls)).not.toContain("After disconnect");
+  relay.deliver([stop]);
+  await c.stop();
+  expect(c.notifications().slice(seen)).toEqual([{ title: "Peter disconnected", body: "Topic", threadId: "work" }]);
+  expect(c.toasts().filter((status) => status === "closed")).toHaveLength(1);
+  expect(await c.threadMessages()).toMatchObject([{ id: "opening" }, { type: "stop", afterMessageId: "opening" }]);
+  expect(c.send).not.toHaveBeenCalled();
   expect((await c.state()).messageCount).toBe(2);
   expect(c.harness.inspection.sdk.callsTo("threads.stop")).toHaveLength(0);
   expect(c.harness.inspection.sdk.callsTo("threads.archive")).toHaveLength(0);
+});
+
+it("closes an outgoing invitation on decline and tells its owner without waking the agent", async () => {
+  const c = await conversation();
+  await c.start("Peter");
+  const id = relay.channel;
+  relay.deliverTo(id, [incoming("peter", "stop", "Declined.")]);
+  await vi.waitFor(() => expect(c.notifications().at(-1)).toEqual({
+    title: "Peter declined the invitation", body: "New", threadId: "work",
+  }));
+  expect((await c.conversations()).find((row) => row.id === id)?.status).toBe("closed");
+  const transcript = await c.threadMessages() as Message[];
+  expect(transcript).toMatchObject([{ mine: true, type: "start" }, { type: "stop", afterMessageId: transcript[0]!.id }]);
+  expect(c.send).not.toHaveBeenCalled();
+  expect(c.spawn).not.toHaveBeenCalled();
 });
 
 it("distinguishes a disconnect from the same words sent as a message in every view", async () => {
@@ -850,6 +877,7 @@ it("distinguishes a disconnect from the same words sent as a message in every vi
   relay.deliver([incoming("peter", "stop", text)]);
   await vi.waitFor(async () => expect((await c.state()).last).toEqual({ mine: false, type: "stop", text }));
   const pair = [{ type: "say", text }, { type: "stop", text }];
+  expect(c.send).toHaveBeenCalledTimes(1);
   const transcript = await c.call("messages", { id: "c1" }) as { messages: Message[] };
   expect(transcript.messages.slice(-2)).toMatchObject(pair);
   expect((await c.threadMessages() as Message[]).slice(-2)).toMatchObject(pair);
@@ -858,6 +886,7 @@ it("distinguishes a disconnect from the same words sent as a message in every vi
 it("preserves declines as a distinct kind of stop in the conversation preview", async () => {
   const c = await conversation();
   await c.stop();
+  expect(c.toasts()).toEqual(["invited"]);
   expect((await c.state()).last).toEqual({ mine: true, type: "stop", text: "Declined." });
 });
 
@@ -866,6 +895,7 @@ it("Stop closes only Buzz, even when the user continues working", async () => {
   await c.accept();
   await c.stop();
   await c.idle("Private work continues");
+  expect(c.toasts()).toEqual(["invited"]);
   expect(relay.posted).toMatchObject([{ type: "stop" }]);
   expect((await c.state()).last).toEqual({ mine: true, type: "stop", text: "Disconnected by the user." });
   expect(c.harness.inspection.sdk.callsTo("threads.stop")).toHaveLength(0);

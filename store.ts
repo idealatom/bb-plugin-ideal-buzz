@@ -171,6 +171,11 @@ export class Store {
       .run({ ...change, id });
   }
 
+  /** Only the first copy to close a conversation notifies. Undelivered text stays in history. */
+  close(id: string): boolean {
+    return this.#db.prepare("UPDATE conversations SET status = 'closed' WHERE id = ? AND status != 'closed'").run(id).changes > 0;
+  }
+
   /** False when the message is already here: the relay repeats history on every connect. */
   addMessage(conversationId: string, message: Incoming, mine: boolean, anchor?: { turnId: string; seq: number }): boolean {
     const step = message.type === "stop" ? STEP.done : mine ? STEP.sent : STEP.delivered;
@@ -189,16 +194,47 @@ export class Store {
 
   threadMessages(threadId: string, me: string): ThreadMessage[] {
     const rows = this.#db.prepare(
-      `SELECT m.id, m.conversation_id AS conversationId, m.author, m.type, substr(m.text, 1, 600) AS text, m.files,
+      `SELECT m.id, m.conversation_id AS conversationId, m.author, m.type, m.handled, substr(m.text, 1, 600) AS text, m.files,
               m.created_at AS createdAt, m.turn_id AS turnId, m.after_seq AS afterSeq
        FROM messages m JOIN conversations c ON c.id = m.conversation_id
        WHERE c.work_thread_id = ? ORDER BY m.seq`,
-    ).all(threadId) as (Omit<ThreadMessage, "files" | "mine"> & { files: string; author: string })[];
-    return rows.map(({ author, files, ...row }) => ({
-      ...row,
-      mine: author === me,
-      files: (JSON.parse(files) as StoredFile[]).map(shared),
-    }));
+    ).all(threadId) as (Omit<ThreadMessage, "files" | "mine" | "afterMessageId"> & { files: string; author: string; handled: number })[];
+    const lastCard = new Map<string, string>();
+    return rows.map(({ author, files, handled, ...row }) => {
+      const mine = author === me;
+      // Older disconnects were delivered as turns and already have a row of their own.
+      const silent = row.type === "stop" && !mine && !handled;
+      if (row.type !== "stop" && (mine ? row.turnId !== null : handled)) lastCard.set(row.conversationId, row.id);
+      return {
+        ...row, mine,
+        afterMessageId: silent ? lastCard.get(row.conversationId) ?? null : null,
+        files: (JSON.parse(files) as StoredFile[]).map(shared),
+      };
+    });
+  }
+
+  /** Codex has no transcript outside its turns. Keep replies that never reached a turn with the closing event. */
+  endings(host: string | null) {
+    type Entry = Pick<ConversationRow, "id" | "peer" | "topic" | "work_thread_id"> &
+      Pick<MessageRow, "author" | "text" | "created_at">;
+    const rows = this.#db.prepare(
+      `SELECT c.id, c.peer, c.topic, c.work_thread_id, m.author, m.text, m.created_at, m.type, m.files
+       FROM conversations c JOIN messages m ON m.conversation_id = c.id
+       WHERE c.host = ? AND c.status = 'closed' AND (m.type = 'stop' OR (m.type = 'say' AND m.handled = 0))
+       ORDER BY m.seq`,
+    ).all(host) as (Entry & { type: "stop" | "say"; files: string })[];
+    type Waiting = { text: string; files: string[] }[];
+    const waiting = new Map<string, Waiting>();
+    const ended = new Map<string, Entry & { waiting: Waiting }>();
+    for (const { type, files, ...row } of rows) {
+      const replies = waiting.get(row.id) ?? [];
+      if (type === "stop") ended.set(row.id, { ...row, waiting: replies });
+      else {
+        replies.push({ text: row.text, files: (JSON.parse(files) as StoredFile[]).map((f) => f.name) });
+        waiting.set(row.id, replies);
+      }
+    }
+    return [...ended.values()].reverse();
   }
 
   messages(conversationId: string, unhandledOnly = false): MessageRow[] {

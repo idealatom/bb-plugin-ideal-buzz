@@ -115,6 +115,15 @@ function ProjectSelect({ label, none, prefix = "", folder, projects, onChoose }:
 
 const openThread = (id: string) => ask("ui/open-link", { url: `codex://threads/${id}` });
 
+function Replies({ messages }: { messages: Talk["waiting"] }) {
+  return messages.map(({ text, files }, index) => (
+    <div key={index} class="text">
+      {text}
+      {files.length > 0 && <div class="quiet">{files.length === 1 ? "File" : "Files"}: {files.join(", ")}</div>}
+    </div>
+  ));
+}
+
 /** What waits for the user: an invitation, or an answer after the agent has reached its limit. */
 function Waiting({ talk, projects, act }: { talk: Talk; projects: Project[]; act: Act }) {
   const [folder, setFolder] = useState<string | null>(null);
@@ -129,12 +138,7 @@ function Waiting({ talk, projects, act }: { talk: Talk; projects: Project[]; act
           <div class="quiet">{invited ? `${talk.with.name} invites you` : `Paused: an answer from ${talk.with.name} is waiting`}</div>
         </div>
       </div>
-      {waiting.map(({ text, files }, index) => (
-        <div key={index} class="text">
-          {text}
-          {files.length > 0 && <div class="quiet">{files.length === 1 ? "File" : "Files"}: {files.join(", ")}</div>}
-        </div>
-      ))}
+      <Replies messages={waiting} />
       <div class="row wrap">
         {invited ? (
           <>
@@ -219,7 +223,7 @@ const TABS = ["Overview", "Settings"] as const;
 type Tab = (typeof TABS)[number];
 
 function Page({ state, projects, act, tab, onTab }: { state: PageState; projects: Project[]; act: Act; tab: Tab; onTab: (tab: Tab) => void }) {
-  const { server, error, me, people, conversations } = state;
+  const { server, error, me, people, conversations, ended } = state;
   if (!server)
     return (
       <section class="stack">
@@ -298,6 +302,32 @@ function Page({ state, projects, act, tab, onTab }: { state: PageState; projects
             <p class="quiet">To start one, ask your agent in any thread: “Ask {people[0]?.name ?? "Sasha"} over Buzz about…”</p>
           )}
         </section>
+        {ended.length > 0 && (
+          <section>
+            <h2>Ended</h2>
+            <div class="box">
+              {ended.map(({ id, topic, thread, label, at, waiting }) => (
+                <div key={id} class="row wrap">
+                  <div class="grow">
+                    {thread
+                      ? <button type="button" class="link" title="Open thread" onClick={() => openThread(thread)}>
+                          <span class="title">{topic}</span>
+                        </button>
+                      : <div>{topic}</div>}
+                    <div class="quiet">{label}</div>
+                    {waiting.length > 0 && (
+                      <details>
+                        <summary class="quiet">Messages your agent didn’t receive ({waiting.length})</summary>
+                        <Replies messages={waiting} />
+                      </details>
+                    )}
+                  </div>
+                  <time class="quiet">{new Date(at).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}</time>
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
       </div>
       {/* Only hidden, so that what is typed there stays. */}
       <div class="tab" role="tabpanel" hidden={tab !== "Settings"}>

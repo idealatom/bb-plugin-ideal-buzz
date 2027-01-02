@@ -63,7 +63,9 @@ The color of the status next to a person's name says what is going on:
 
 **Disconnect** ends the link between the two threads. It leaves the threads, work in progress and history intact. Archiving or deleting your thread disconnects it too, or as soon as Buzz is connected to that server again. Ended conversations stay in a list on the **Buzz** page until you press **Clear** there; their threads keep the messages.
 
-A [divider in the conversation](screenshots/ended.jpg) shows who disconnected and when. If the other person disconnects or declines your invitation, the divider also appears in your thread. Click it to jump between the thread and the side panel.
+A [divider in the conversation](screenshots/ended.jpg) shows who disconnected and when. If the other person disconnects or declines your invitation, you also see the divider below the last Buzz card for that conversation in your thread. Click it to jump between the thread and the side panel.
+
+In both bb and Codex, **Disconnect** and **Decline** notify the other person with your name and the topic. Neither starts a turn or interrupts work. Replies still waiting in Buzz stay in the history. The receiving plugin controls this behavior, so update both sides.
 
 ![The Buzz page with an open conversation: people and active conversations on the left, the full messages of both agents on the right](screenshots/conversation.png)
 
@@ -118,6 +120,9 @@ It is in the sidebar, or under **More** there. The **Overview** tab has:
 - **Needs you.** Invitations, and answers that wait after the message limit. When an invitation arrives, the app opens this page at it, without coming to the front. What you were typing elsewhere stays. Read the message, choose a project and press **Accept and open thread**, or **Decline**. Your agent starts in a new thread there.
 - **People.** For each person, choose **Ask me every time** or a project. With a project, their invitations open a thread there by themselves and your agent starts to work, so choose one only for people you trust.
 - **Conversations.** Click one to open its thread, or press **Disconnect**.
+- **Ended.** See who disconnected or declined an invitation and when. Click the topic to open a linked thread. Expand an entry to read any replies that were still waiting when the conversation ended.
+
+![Buzz in Codex showing a disconnect with a waiting reply and a declined invitation](screenshots/codex-ended.jpg)
 
 The **Settings** tab has the server, with a field to join or switch to another one, your name, the rules for your agent and the message limit. They save when you leave the field.
 

@@ -246,10 +246,51 @@ it("delivers nothing after the user has disconnected in another copy", async () 
     return Date.now();
   });
   await boris.bridge.send("b", id, "too late", []);
-  await eventually(() => expect(boris.queued.at(-1)?.text).toContain("This person disconnected"));
+  await eventually(() => expect(boris.codex.notify).toHaveBeenCalledWith("Anna A disconnected", "Audit"));
+  expect(boris.queued.map((m) => m.thread)).toEqual(["b"]);
   await sleep(50);
   expect(anna.queued).toHaveLength(0);
   expect(await conversations(anna.bridge)).toHaveLength(0);
+});
+
+it("closes a paused link once without sending the answer or the stop to Codex", async () => {
+  const { anna, boris, id } = await linked({ messageLimit: 1 });
+  const second = copy(anna.home);
+  await anna.bridge.send("a", id, "one", []);
+  await boris.bridge.send("b", id, "waiting", []);
+  await eventually(async () => expect((await conversations(anna.bridge))[0]?.status).toBe("paused"));
+  anna.codex.notify.mockClear();
+  boris.codex.notify.mockClear();
+  await boris.bridge.disconnect(id);
+  await eventually(() => expect(anna.codex.notify.mock.calls).toEqual([["Boris disconnected", "Audit"]]));
+  expect(await conversations(second.bridge)).toEqual([]);
+  await expect(anna.bridge.resume(id)).rejects.toThrow("not paused");
+  expect(anna.queue).not.toHaveBeenCalled();
+  expect(anna.codex.open).not.toHaveBeenCalled();
+  expect(second.queue).not.toHaveBeenCalled();
+  expect(boris.codex.notify).not.toHaveBeenCalled();
+  expect((await second.bridge.page()).ended).toMatchObject([{
+    id, label: "Boris disconnected", thread: "a", topic: "Audit", waiting: [{ text: "waiting" }],
+  }]);
+  expect((await boris.bridge.page()).ended).toMatchObject([{ id, label: "You disconnected · Anna A", thread: "b" }]);
+});
+
+it("records an offline disconnect once without starting Codex when history is replayed", async () => {
+  const { anna, boris, id } = await linked();
+  anna.bridge.close();
+  await boris.bridge.send("b", id, "last message", []);
+  await boris.bridge.disconnect(id);
+  const next = copy(anna.home);
+  await eventually(() => expect(next.codex.notify.mock.calls).toEqual([["Boris disconnected", "Audit"]]));
+  expect(next.queue).not.toHaveBeenCalled();
+  expect(next.codex.open).not.toHaveBeenCalled();
+  expect(next.codex.create).not.toHaveBeenCalled();
+  await next.bridge.change({ name: "Anna" });
+  await eventually(async () => expect((await next.bridge.page()).me.name).toBe("Anna"));
+  expect(next.codex.notify).toHaveBeenCalledTimes(1);
+  expect((await next.bridge.page()).ended).toMatchObject([{
+    id, at: relay.channels.get(id)!.messages.at(-1).createdAt, waiting: [{ text: "last message" }],
+  }]);
 });
 
 it("lets the answer after the limit wait until the user continues on the page", async () => {
@@ -299,7 +340,8 @@ it("keeps what Codex does not take, and disconnects when the thread is gone", as
   expect(anna.queued[0]!.text).toMatch(/one[\s\S]*two/);
   anna.queue.mockImplementationOnce(() => { throw new ThreadGone("archived"); });
   await boris.bridge.send("b", id, "three", []);
-  await eventually(() => expect(boris.queued.at(-1)?.text).toContain("This person disconnected"));
+  await eventually(() => expect(boris.codex.notify).toHaveBeenCalledWith("Anna A disconnected", "Audit"));
+  expect(boris.queued).toEqual([]);
   expect(await conversations(boris.bridge)).toHaveLength(0);
   expect(await conversations(anna.bridge)).toHaveLength(0);
 });
@@ -420,7 +462,8 @@ it("shows an invitation on the page, where the user chooses the project or decli
   await eventually(() => expect(boris.queued).toEqual([{ thread: "thread of Buzz · Anna A · Shop", text: expect.stringContaining("Look at **this**") }]));
   await expect(boris.bridge.accept(shop, project)).rejects.toThrow("no longer pending");
   await boris.bridge.disconnect(other);
-  await eventually(() => expect(anna.queued.at(-1)).toMatchObject({ thread: "other", text: expect.stringContaining("Declined.") }));
+  await eventually(() => expect(anna.codex.notify).toHaveBeenCalledWith("Boris declined the invitation", "Other"));
+  expect(anna.queued).toEqual([]);
 
   // Another connection and another copy find nothing new to show. Nor is there anything to ask once the sender has a folder.
   await boris.bridge.autoAccept(key, project);
@@ -469,6 +512,10 @@ it("tells the sender about a declined invitation and does not offer it again", a
   const id = await anna.bridge.start("a2", { to: "Boris", topic: "Second", message: "Hi", files: [] });
   await invitation(boris.bridge);
   await boris.bridge.disconnect(id);
-  await eventually(() => expect(anna.queued.at(-1)).toMatchObject({ thread: "a2", text: expect.stringContaining("Declined.") }));
+  await eventually(() => expect(anna.codex.notify).toHaveBeenCalledWith("Boris declined the invitation", "Second"));
+  expect(anna.queue).not.toHaveBeenCalled();
+  expect(anna.codex.open).not.toHaveBeenCalled();
+  expect((await anna.bridge.page()).ended).toMatchObject([{ id, label: "Boris declined the invitation", thread: "a2" }]);
+  expect((await boris.bridge.page()).ended).toMatchObject([{ id, label: "You declined the invitation · Anna A", thread: null }]);
   await expect(boris.bridge.accept(id, folder("project"))).rejects.toThrow("no longer pending");
 });

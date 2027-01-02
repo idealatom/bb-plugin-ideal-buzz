@@ -22,8 +22,6 @@ export type DefaultTerms = Pick<Terms, "rules" | "messageLimit">;
 const member = person.extend(terms.shape);
 export type Member = z.infer<typeof member>;
 
-/** A declined invitation is a stop with this text on the wire. */
-export const DECLINED = "Declined.";
 const preview = z.object({
   mine: z.boolean(),
   type: z.enum(["start", "say", "stop"]),
@@ -69,6 +67,8 @@ export type Message = z.infer<typeof message>;
 /** A message as the thread shows it: only the beginning of its text. */
 const threadMessage = message.extend({
   conversationId: z.string(),
+  /** A silent event shares the preceding Buzz card's place in the thread. */
+  afterMessageId: z.string().nullable(),
   /** Where this side's agent sent it from. */
   turnId: z.string().nullable(),
   afterSeq: z.number().nullable(),

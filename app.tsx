@@ -29,9 +29,9 @@ import type {
 } from "@get-bb/plugin-sdk/app";
 import { toast } from "sonner";
 import {
-  DECLINED, rpcContract, type BuzzState, type Conversation, type Member, type Message, type Person, type SharedFile, type Terms, type ThreadMessage,
+  rpcContract, type BuzzState, type Conversation, type Member, type Message, type Person, type SharedFile, type Terms, type ThreadMessage,
 } from "./contract";
-import { HEADING, REF_LENGTH } from "./prompts";
+import { HEADING, REF_LENGTH, stopLabel } from "./prompts";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger,
@@ -249,7 +249,7 @@ function StopLabel({ message, peer, compact }: {
     <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
       <Icon name="ideal-buzz/disconnect" className="size-3.5 shrink-0" />
       <span className={compact ? "truncate" : "font-medium wrap-anywhere"}>
-        {who} {message.text === DECLINED ? "declined the invitation" : "disconnected"}
+        {stopLabel(who, message.text)}
       </span>
     </span>
   );
@@ -445,19 +445,20 @@ function ShowInThread({ message, threadId, state, children }: {
 }) {
   const navigate = useBbNavigate();
   const [going, setGoing] = useState(false);
-  const { items, status } = useConversationOutline(threadId, message.mine ? "assistant" : "user", { enabled: going });
   const { data } = useRpcQuery({ contract: rpcContract, method: "threadMessages", input: { threadId }, enabled: going });
+  const card = going ? data?.find((m) => m.id === message.id) : undefined;
+  const anchor = card?.afterMessageId ? data?.find((m) => m.id === card.afterMessageId) : card;
+  const { items, status } = useConversationOutline(threadId, anchor?.mine ? "assistant" : "user", { enabled: going && !!anchor });
   useEffect(() => {
-    if (!going || status === "loading" || !data) return;
+    if (!going || !data || (anchor && status === "loading")) return;
     setGoing(false);
-    const place = items.find((item) => {
-      if (!message.mine) return delivered(item.preview, data, ofThread(state, threadId)).some((m) => m.id === message.id);
-      const sent = data.find((m) => m.id === message.id);
-      return sent?.afterSeq != null && item.messageSeq > sent.afterSeq;
+    const place = anchor && items.find((item) => {
+      if (!anchor.mine) return delivered(item.preview, data, ofThread(state, threadId)).some((m) => m.id === anchor.id);
+      return anchor.afterSeq !== null && item.messageSeq > anchor.afterSeq;
     });
     if (place) navigate.toThread(threadId, { messageSeq: place.messageSeq });
     else toast.error("The thread does not show this message");
-  }, [going, status, data, items, message, threadId, state, navigate]);
+  }, [going, status, data, items, anchor, threadId, state, navigate]);
   return (
     <Tip text="Show in the thread">
       <button
@@ -1471,7 +1472,7 @@ const collapse = (text: string) => text.replace(/\s+/g, " ").trim().slice(0, PRE
 
 /** The messages a delivery brought. Older versions put the text itself there instead of the ids. */
 function delivered(preview: string, messages: ThreadMessage[], here: Conversation[]): ThreadMessage[] {
-  const incoming = messages.filter((m) => !m.mine);
+  const incoming = messages.filter((m) => !m.mine && !m.afterMessageId);
   const refs: string[] = preview.match(/#[0-9a-f]+/g) ?? [];
   const named = incoming.filter((m) => refs.includes(`#${m.id.slice(0, REF_LENGTH)}`));
   if (named.length > 0) return named;
@@ -1504,7 +1505,9 @@ function BuzzMetadata({ message }: ExperimentalMessageMetadataProps) {
     ? delivered(preview, data, here)
     : data.filter((m) =>
         m.turnId !== null && m.turnId === message.turnId && m.afterSeq! >= previous && m.afterSeq! < message.messageSeq);
-  const cards = shown.flatMap((m) => {
+  if (!shown.length) return null;
+  const endings = data.filter((m) => m.afterMessageId && shown.some((s) => s.id === m.afterMessageId));
+  const cards = [...shown, ...endings].flatMap((m) => {
     const conversation = here.find((c) => c.id === m.conversationId);
     return conversation ? [<MessageCard key={m.id} conversation={conversation} message={m} state={state} />] : [];
   });

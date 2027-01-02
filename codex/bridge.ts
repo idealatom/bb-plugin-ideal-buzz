@@ -10,7 +10,7 @@ import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { getPublicKey } from "nostr-tools/pure";
 import { z } from "zod";
 import { BuzzClient, parseInvite, type Incoming, type Member } from "../buzz.js";
-import { DEFAULT_RULES, type PromptMessage } from "../prompts.js";
+import { DEFAULT_RULES, stopLabel, stopText, type PromptMessage } from "../prompts.js";
 import { Store, type ConversationRow, type MessageRow } from "../store.js";
 import { ThreadGone, type Codex } from "./codex.js";
 import { heading, incomingPrompt } from "./prompts.js";
@@ -43,6 +43,7 @@ export type PageState = Pick<Settings, "server" | "rules" | "messageLimit"> & {
   /** `folder` is where their invitations open a thread without asking. */
   people: (Person & { folder: string | null })[];
   conversations: Talk[];
+  ended: (Pick<Talk, "id" | "topic" | "thread" | "waiting"> & { label: string; at: number })[];
 };
 
 type Link = {
@@ -316,7 +317,8 @@ export class Bridge {
       if (message.plain && (mine || row.plain_since === null || message.createdAt < row.plain_since)) continue;
       this.#store.addMessage(id, message, mine);
       if (message.type !== "stop") continue;
-      if (row.status === "invited" || mine) this.#close(id);
+      // No alert for our own echo or an invitation already withdrawn when first seen.
+      if (mine || added) this.#store.close(id);
       break;
     }
     await this.#report(link, id).catch((error) => this.#log(error));
@@ -348,18 +350,23 @@ export class Bridge {
   /** Puts what is new into the thread's queue. What Codex does not take stays new. */
   async #deliver(id: string): Promise<void> {
     const invited = this.#existing(id);
-    const row = invited.status === "invited" ? await this.#autoAccept(invited) : invited;
-    const threadId = row.work_thread_id;
-    if (!threadId || row.status === "closed" || row.status === "invited") return;
+    if (invited.status === "closed") return;
     const fresh = this.#store.messages(id, true);
     if (fresh.length === 0) return;
-    const ended = fresh.some((m) => m.type === "stop");
+    const stop = fresh.find((m) => m.type === "stop");
+    if (stop) {
+      if (this.#store.close(id)) this.#notify(stopLabel(this.#nameOf(invited.host, invited.peer), stop.text), invited.topic);
+      return;
+    }
+    const row = invited.status === "invited" ? await this.#autoAccept(invited) : invited;
+    const threadId = row.work_thread_id;
+    if (!threadId || row.status === "invited") return;
     const peer = this.#nameOf(row.host, row.peer);
     const { messageLimit, rules } = this.settings();
     const atLimit = (since: number) => this.#store.countSince(id, this.#me, since) >= messageLimit;
     try {
       // Since the user has clicked Continue, and since they have written to the agent.
-      const pause = messageLimit > 0 && !ended && atLimit(row.continued_at) && atLimit(await this.#codex.lastAsked(threadId));
+      const pause = messageLimit > 0 && atLimit(row.continued_at) && atLimit(await this.#codex.lastAsked(threadId));
       if (pause && row.status === "paused") return;
       const prompt = pause ? null : incomingPrompt(peer, row, await this.#withFiles(row, fresh), rules);
       const done = this.#alone(() => {
@@ -369,7 +376,7 @@ export class Bridge {
         else {
           this.#codex.queue(threadId, prompt);
           this.#store.markHandled(fresh.map((m) => m.id));
-          this.#store.update(id, { status: ended ? "closed" : "open", rules });
+          this.#store.update(id, { status: "open", rules });
         }
         return true;
       });
@@ -377,7 +384,7 @@ export class Bridge {
       // The agent does not learn of a pause: that would cost a turn.
       if (pause) this.#notify(`Continue with ${peer}?`, `${row.topic}. Your agent has sent ${messageLimit} messages in a row.`);
       else if (row !== invited) this.#codex.open(threadId);
-      else if (!ended) this.#wake(threadId);
+      else this.#wake(threadId);
     } catch (error) {
       if (!(error instanceof ThreadGone)) throw error;
       this.#log(error);
@@ -440,7 +447,7 @@ export class Bridge {
           lines.push(`${file.name} (not downloaded: ${(error as Error).message})`);
         }
       if (files.length > 0) this.#store.setFiles(message.id, files);
-      result.push({ type: message.type, text: message.text, files: lines });
+      result.push({ text: message.text, files: lines });
     }
     return result;
   }
@@ -451,12 +458,6 @@ export class Bridge {
     const row = this.#store.conversation(id);
     if (!row) throw new Error("There is no such conversation.");
     return row;
-  }
-  #close(id: string): void {
-    this.#alone(() => {
-      this.#store.markHandled(this.#store.messages(id, true).map((m) => m.id));
-      this.#store.update(id, { status: "closed" });
-    });
   }
   /** The connection to the server that a conversation runs on. */
   async #on({ host }: ConversationRow): Promise<Link> {
@@ -550,6 +551,11 @@ export class Bridge {
         id: row.id, with: this.#person(server, row.peer), topic: row.topic, status: row.status, thread: row.work_thread_id,
         waiting: this.#store.messages(row.id, true).map((m) => ({ text: m.text, files: m.files.map((f) => f.name) })),
       })),
+      ended: this.#store.endings(server).map(({ id, topic, peer, work_thread_id, author, text, created_at, waiting }) => {
+        const name = this.#nameOf(server, peer);
+        const label = author === this.#me ? `${stopLabel("You", text)} · ${name}` : stopLabel(name, text);
+        return { id, topic, thread: work_thread_id, label, at: created_at, waiting };
+      }),
     };
   }
 
@@ -619,8 +625,8 @@ export class Bridge {
     const row = this.#existing(id);
     if (row.status === "closed") return;
     const { client } = await this.#on(row);
-    const text = row.status === "invited" ? "Declined." : "Disconnected by the user.";
+    const text = stopText(row.status === "invited");
     this.#store.addMessage(id, await client.post(id, { type: "stop", text }), true);
-    this.#close(id);
+    this.#store.close(id);
   }
 }
