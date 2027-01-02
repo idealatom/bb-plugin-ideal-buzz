@@ -2,13 +2,14 @@
 // They share a folder: every copy sends for its own thread, and one of them listens for all.
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, utimesSync, writeFileSync } from "node:fs";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import { userInfo } from "node:os";
-import { basename, isAbsolute, join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { getPublicKey } from "nostr-tools/pure";
 import { z } from "zod";
+import { uploadFile } from "../attachments.js";
 import { BuzzClient, parseInvite, pauseMessage, type Incoming, type Member } from "../buzz.js";
 import { DEFAULT_RULES, SENT_WHILE_PAUSED, pauseLabel, stopLabel, stopText, type PromptMessage } from "../prompts.js";
 import { Store, type ConversationRow, type MessageRow } from "../store.js";
@@ -475,10 +476,7 @@ export class Bridge {
   }
   async #upload(client: BuzzClient, paths: string[]) {
     const files = [];
-    for (const path of paths) {
-      if (!isAbsolute(path)) throw new Error(`Give an absolute path, not ${path}`);
-      files.push(await client.upload(basename(path), new Uint8Array(await readFile(path))));
-    }
+    for (const path of paths) files.push((await uploadFile(client, path)).file);
     return files;
   }
 
@@ -612,7 +610,7 @@ export class Bridge {
     // It may have ended during the upload.
     this.#linked(threadId, id);
     this.#store.addMessage(id, await client.post(id, { type: "say", text: message, files: attached }), true);
-    return this.#store.pauses(id, this.#me).peerPaused ? SENT_WHILE_PAUSED : "Sent. An answer arrives here on its own, so do not wait or poll for it.";
+    return this.#store.pauses(id, this.#me).peerPaused ? SENT_WHILE_PAUSED : "Sent.";
   }
 
   /** Opens a new thread in the folder for an invitation. */

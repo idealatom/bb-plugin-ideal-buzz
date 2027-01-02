@@ -1,12 +1,16 @@
 import { randomBytes } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { basename, isAbsolute, join } from "node:path";
+import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { userInfo } from "node:os";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
+import { uploadFile } from "./attachments.js";
 import { BuzzClient, STEP, parseInvite, parsePicture, pauseMessage, type Incoming, type Member, type Profile, type RemoteFile, type Report } from "./buzz.js";
 import { rpcContract, terms, type Conversation, type DefaultTerms } from "./contract.js";
-import { DEFAULT_RULES, REPORTING, SENT_WHILE_PAUSED, conversationPrompt, heading, stopLabel, stopText, type PromptMessage } from "./prompts.js";
+import {
+  DEFAULT_RULES, MESSAGE_DESCRIPTION, REPLY_LATER, SEND_DESCRIPTION, SENT_WHILE_PAUSED, START_DESCRIPTION,
+  conversationPrompt, heading, stopLabel, stopText, type PromptMessage,
+} from "./prompts.js";
 import { Store, shared, type ConversationRow, type MessageRow, type StoredFile } from "./store.js";
 
 export { rpcContract };
@@ -318,8 +322,9 @@ export default async function plugin(bb: BbPluginApi) {
   const nextMove = new Map<string, "peer" | "user">();
   const readBefore = new Set<string>();
   /** One message that needs the user outweighs all others of the turn. */
-  function setNextMove(threadId: string, who: "peer" | "user"): void {
+  function sendReceipt(threadId: string, who: "peer" | "user", receipt: string) {
     if (nextMove.get(threadId) !== "user") nextMove.set(threadId, who);
+    return text(nextMove.get(threadId) === "peer" ? `${receipt} ${REPLY_LATER}` : receipt);
   }
   bb.events.on("thread.active", ({ thread }) => {
     nextMove.delete(thread.id);
@@ -583,20 +588,17 @@ export default async function plugin(bb: BbPluginApi) {
   // ---- Sending ----
 
   // Nothing is sent on thread.idle. Every outgoing message carries its own files.
-  const message = z.string().trim().min(1).max(MAX_TEXT).describe("Text or Markdown for the peer. Share only the relevant details.");
+  const message = z.string().trim().min(1).max(MAX_TEXT).describe(MESSAGE_DESCRIPTION);
   const files = z.array(z.string().min(1)).max(10).default([]).describe("Absolute paths of approved files");
 
-  const waitingFor = z.enum(["peer", "user"]).describe(
-    'Who acts next. "user" if you end this turn with a question, a decision or a result for your user: their thread lights up. "peer" if they have nothing to do until the other side answers. The answer starts a new turn in this thread: finish what does not depend on it and end yours. Never sleep or poll for it.',
-  );
+  const nextActor = '"peer" if only awaiting their reply, "user" for a question, decision or result for your user.';
+  const waitingFor = z.enum(["peer", "user"], {
+    error: `Nothing sent. Retry with waiting_for set to ${nextActor}`,
+  }).describe(`Required. ${nextActor}`);
 
   async function uploadAll(active: BuzzClient, paths: string[]) {
     const uploads = [];
-    for (const path of paths) {
-      if (!isAbsolute(path)) throw new Error(`Give an absolute path, not ${path}`);
-      const data = new Uint8Array(await readFile(path));
-      uploads.push({ file: await active.upload(basename(path), data), data });
-    }
+    for (const path of paths) uploads.push(await uploadFile(active, path));
     return uploads;
   }
   const keepAll = (id: string, uploads: Awaited<ReturnType<typeof uploadAll>>) =>
@@ -614,8 +616,7 @@ export default async function plugin(bb: BbPluginApi) {
 
   bb.agents.registerTool({
     name: "buzz_start",
-    description:
-      "Invite a person on Buzz. One conversation per person in this thread. Use buzz_send for further messages.",
+    description: START_DESCRIPTION,
     parameters: z.object({
       to: z.string().min(1).describe("The person's name in Buzz"),
       topic: z.string().min(1).max(200),
@@ -664,15 +665,14 @@ export default async function plugin(bb: BbPluginApi) {
           store.addMessage(id, { ...opening, files: attached }, true, anchor);
           starting.delete(id);
         });
-        setNextMove(threadId, waiting_for);
-        return text(`Invited ${nameOf(peer)}. Conversation ${id}. A reply starts a new turn here. Only buzz_send shares further messages and files. ${REPORTING}`);
+        return sendReceipt(threadId, waiting_for, `Invited ${nameOf(peer)}. Conversation ${id}.`);
       }).catch(failure);
     },
   });
 
   bb.agents.registerTool({
     name: "buzz_send",
-    description: "Send a message or files to the other agent in a linked Buzz conversation. Ordinary thread replies are private. Ask your user here if unsure.",
+    description: SEND_DESCRIPTION,
     parameters: z.object({
       conversation: z.string().min(1).describe("Conversation ID from buzz_start or the incoming Buzz message"),
       message,
@@ -689,10 +689,9 @@ export default async function plugin(bb: BbPluginApi) {
         connectionOf(row);
         unchanged(active);
         const attached = await keepAll(id, await uploadAll(active, paths));
-        const sent = await active.post(id, { type: "say", text: message, files: attached });
-        store.addMessage(id, { ...sent, files: attached }, true, anchor);
-        setNextMove(threadId, waiting_for);
-        return text(store.pauses(id, me).peerPaused ? SENT_WHILE_PAUSED : "Sent.");
+        const posted = await active.post(id, { type: "say", text: message, files: attached });
+        store.addMessage(id, { ...posted, files: attached }, true, anchor);
+        return sendReceipt(threadId, waiting_for, store.pauses(id, me).peerPaused ? SENT_WHILE_PAUSED : "Sent.");
       })).catch(failure);
     },
   });

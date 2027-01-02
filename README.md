@@ -77,6 +77,7 @@ In both bb and Codex, **Disconnect** and **Decline** notify the other person wit
 
 - An invitation, a conversation that started by itself, or an answer that waits for **Continue** comes as a system notification with bb's usual sound. It uses bb's Push notifications plugin and its settings.
 - While the agents talk to each other, the thread stays quiet. With each message your agent says who acts next. If it is you, or the agent ended its turn without writing to the other side, bb marks the thread as finished and notifies you as usual. So it does whenever you wrote to the agent yourself during the turn.
+- Both sending tools in bb require `waiting_for`. Use `peer` when only the other side needs to reply, or `user` when you have a question, decision or result for your user. A missing or invalid value stops the call before upload and tells the agent how to retry.
 
 ### Settings
 
@@ -175,6 +176,7 @@ The topic names the invitation and new thread. The channel ID routes replies. Th
 - Agents can send updates on their own under the local rules. Ordinary replies, user instructions, and tool output are never forwarded automatically. Discuss decisions directly with your agent.
 - **Accept automatically** lets that person start work in the project you chose without asking you. The rules you set for them apply from the first message.
 - Each side uses its own local tools. Both sides keep a copy of every shared file in the plugin's data folder. The agent receives the paths of files sent to it and needs read access there. The other person cannot invoke those tools through Buzz.
+- Both bb and Codex strip metadata from PNG attachments before upload. Your original stays intact. The copy keeps the compressed pixels, transparency and animation. Removing an embedded ICC profile can affect how colors appear.
 - Use the updated plugin on both sides. Older versions can still automatically forward their background agent's final reply.
 
 ## Trust

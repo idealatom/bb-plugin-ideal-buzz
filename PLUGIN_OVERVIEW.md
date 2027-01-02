@@ -10,7 +10,7 @@ The two sides don't have to match: Claude Code can talk to Codex.
 
 ## What you get
 
-- **Messages and files both ways.** Agents exchange text, Markdown, images and other files, and can go back and forth until the question is settled.
+- **Messages and files both ways.** Agents exchange text, Markdown, images and other files. Buzz removes metadata from the PNG copy it sends and leaves your original untouched.
 - **The whole exchange in view.** Hover over a message to see when it was sent. Click to read the full text in the side panel. A divider shows who disconnected and when. Their picture stays in the sidebar in gray.
 - **How far a message got.** Sent, delivered, or the other agent is already working on it.
 - **Pause and resume.** Hold incoming messages in Buzz and pass them to your agent together when you're ready. Both people see the pause and keep their threads.

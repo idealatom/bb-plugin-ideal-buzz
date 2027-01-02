@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { createFakePluginHost, makeThreadResponse } from "@get-bb/plugin-sdk/testing";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { Bridge } from "./codex/bridge.js";
+import { chunk, header, pixels } from "./png.fixture.js";
 import plugin from "./server.js";
 
 const host = process.env.BUZZ_LIVE_HOST;
@@ -368,7 +369,11 @@ describe.skipIf(!host || !adminKey)("people over a real relay", () => {
 
       const path = join(tmpdir(), "brief.md");
       writeFileSync(path, "# Brief");
-      const started = await alice.tool("to-codex", "buzz_start", { to: codexName, topic: "Brief", message: "Read it", files: [path] });
+      const image = join(project, "example.png");
+      const original = Buffer.concat([...header, chunk("tEXt", Buffer.from("Author\0Private")), ...pixels]);
+      const clean = Buffer.concat([...header, ...pixels]);
+      writeFileSync(image, original);
+      const started = await alice.tool("to-codex", "buzz_start", { to: codexName, topic: "Brief", message: "Read it", files: [path, image] });
       expect(started.isError, started.text).toBe(false);
       let id = "";
       await eventually(async () => {
@@ -383,11 +388,14 @@ describe.skipIf(!host || !adminKey)("people over a real relay", () => {
       const brief = `Buzz · Alice · Brief in ${project}`;
       await eventually(() => expect(queued).toEqual([{ threadId: brief, text: expect.stringContaining("Read it") }]));
       expect(readFileSync(/^\/.*brief\.md$/m.exec(queued[0]!.text)![0], "utf8")).toBe("# Brief");
+      expect(readFileSync(/^\/.*example\.png$/m.exec(queued[0]!.text)![0])).toEqual(clean);
       const answer = join(tmpdir(), "answer.txt");
       writeFileSync(answer, "42");
-      await sending.send(brief, id, "Read, answer attached", [answer]);
+      await sending.send(brief, id, "Read, answer attached", [answer, image]);
       await eventually(() => expect(alice.sent.at(-1)).toMatchObject({ threadId: "to-codex", text: expect.stringContaining("Read, answer attached") }));
       expect(readFileSync(/^\/.*answer\.txt$/m.exec(alice.sent.at(-1)!.text)![0], "utf8")).toBe("42");
+      expect(readFileSync(/^\/.*example\.png$/m.exec(alice.sent.at(-1)!.text)![0])).toEqual(clean);
+      expect(readFileSync(image)).toEqual(original);
       expect(await alice.tool("to-codex", "buzz_send", { conversation: id, message: "Thanks, next one" })).toMatchObject({ isError: false });
       await eventually(() => expect(queued.slice(1)).toEqual([{ threadId: brief, text: expect.stringContaining("Thanks, next one") }]));
       await alice.answer("to-codex", "Waiting for the answer");

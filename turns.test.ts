@@ -292,6 +292,38 @@ it("offers the same two tools in ordinary working threads", async () => {
   const send = config.tools.find((t) => t.name === "buzz_send")!;
   const schema = send.inputSchema as { properties: Record<string, unknown> };
   expect(Object.keys(schema.properties).sort()).toEqual(["conversation", "files", "message", "waiting_for"]);
+  for (const tool of config.tools) {
+    expect(tool.inputSchema).toMatchObject({ required: expect.arrayContaining(["waiting_for"]) });
+  }
+});
+
+it.each([
+  ["buzz_start", { to: "Rustam", topic: "Check" }],
+  ["buzz_send", { conversation: "c1" }],
+] as const)("explains how to correct %s before uploading a file or contacting the peer", async (name, args) => {
+  const c = await conversation();
+  await c.accept();
+  const call = (extra: object) => c.harness.behavior.callAgentTool(name,
+    { ...args, message: "Check it", files: [file], ...extra }, { threadId: "work", projectId: "p" });
+  for (const extra of [{}, { waiting_for: "me" }]) {
+    await expect(call(extra)).rejects.toThrow(/Nothing sent.*waiting_for.*"peer".*"user"/);
+  }
+  expect(relay.uploaded).toEqual([]);
+  expect(relay.posted).toEqual([]);
+  const result = await call({ waiting_for: "peer" });
+  expect(result).toMatchObject({ content: [{ text: expect.stringContaining("one line") }] });
+  expect(relay.uploaded).toHaveLength(1);
+  expect(relay.posted).toHaveLength(1);
+});
+
+it("reserves the brief waiting reminder for turns that only need a peer response", async () => {
+  const c = await conversation();
+  await c.accept();
+  const sent = { content: [{ text: "Sent." }] };
+  expect(await c.share("Your decision", [], "work", "user")).toMatchObject(sent);
+  expect(await c.share("More context")).toMatchObject(sent);
+  await c.active(true);
+  expect(JSON.stringify(await c.share("What's next?"))).toContain("Don't poll");
 });
 
 it("accepts once, opens a visible thread, and never publishes ordinary replies", async () => {
