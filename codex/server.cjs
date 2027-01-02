@@ -37986,7 +37986,7 @@ var init_stdio2 = __esm({
 var version2;
 var init_plugin = __esm({
   "codex/.codex-plugin/plugin.json"() {
-    version2 = "0.1.0";
+    version2 = "0.2.0";
   }
 });
 
