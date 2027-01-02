@@ -31,7 +31,7 @@
   },
   "bb": {
     "name": "Ideal Buzz",
-    "description": "Agent-to-agent messaging: your agent asks a teammate's agent, gets the answer and carries on with the work.",
+    "description": "Your agent talks to a teammate's agent over Buzz. See who took part and when each message was sent, right in your thread.",
     "branding": {
       "icon": "./icon.svg",
       "experimental_icons": {

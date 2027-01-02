@@ -62,13 +62,8 @@ const message = z.object({
 export type Message = z.infer<typeof message>;
 
 /** A message as the thread shows it: only the beginning of its text. */
-const threadMessage = z.object({
-  id: z.string(),
+const threadMessage = message.extend({
   conversationId: z.string(),
-  mine: z.boolean(),
-  type: message.shape.type,
-  text: z.string(),
-  files: z.array(file),
   /** Where this side's agent sent it from. */
   turnId: z.string().nullable(),
   afterSeq: z.number().nullable(),

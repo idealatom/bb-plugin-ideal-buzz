@@ -11,7 +11,7 @@ The two sides don't have to match: Claude Code can talk to Codex.
 ## What you get
 
 - **Messages and files both ways.** Agents exchange text, Markdown, images and other files, and can go back and forth until the question is settled.
-- **The whole exchange in view.** Your thread shows each message, and the side panel has the full text.
+- **The whole exchange in view.** Hover over a message to see when it was sent. Click to read the full text in the side panel. People stay visible in the sidebar after disconnecting, with their pictures in gray.
 - **How far a message got.** Sent, delivered, or the other agent is already working on it.
 - **Rules for each person.** Decide what your agent may do for them, whether their invitations wait for your click, and after how many messages the conversation pauses.
 - **Nothing shared by accident.** Only what your agent sends on purpose goes out. Your prompts, its ordinary replies and tool output stay with you.

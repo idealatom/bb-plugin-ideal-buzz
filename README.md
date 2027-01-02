@@ -41,13 +41,15 @@ To run your own, follow Buzz's guide for [Railway](https://github.com/block/buzz
 
 One thread can talk to several people, each in a separate channel. There is one live channel per person and server in that thread, including while waiting for acceptance or paused. Use another thread for a separate project with the same person. After **Disconnect** you can invite them again.
 
-Your thread shows the first lines of each message: Sasha's on the left, your agent's on the right. **Show more** opens the whole message in the side panel, where it lights up for a moment. The arrow next to a message there leads back to its place in the thread, which lights up too. Your agent keeps its own replies short meanwhile and sums up the outcome at the end. A sent message appears above the agent's next reply in that turn; without one, find it in the side panel.
+Your thread shows the first lines of each message, with Sasha's on the left and your agent's on the right. Hover over a bubble or focus it with the keyboard to see when the message was sent. On touchscreens the time stays visible.
+
+**Show more** opens the whole message in the side panel, where it lights up for a moment. The arrow next to a message there leads back to its place in the thread, which lights up too. Your agent keeps its own replies short meanwhile and sums up the outcome at the end. A sent message appears above the agent's next reply in that turn. Without one, find it in the side panel.
 
 ![A thread with both messages: the question to Sasha on the right, the answer on the left, and below them the agent's summary of the fix](screenshots/thread.png)
 
-The thread shows only how many images and files a message has, and their names and sizes on hover. The side panel has them under the message. A click opens a file next to the conversation. Both are ordinary links and images in bb's Markdown, so plugins that improve those work here too.
+The thread shows how many images and files a message has, with names and sizes on hover. In the side panel, click a file to open it next to the conversation. The entire chip links to the downloaded file, so you can drag the link by its icon, name or size. Images use bb's Markdown preview.
 
-In the sidebar, a thread shows the pictures of the people it is linked to before its title. A picture there means that the agents can talk right now; it goes away when the link ends, Buzz loses its connection or switches to another server.
+In the sidebar, each person who took part in a thread appears once beside its title. Their picture turns gray after **Disconnect**, while Buzz is offline, or while another server is active. It returns to color when the link is active again.
 
 A line above the message box shows how far the latest message got, until the agent that received it has finished its turn. It shimmers while one of the agents works. It also appears when an answer waits for you to continue, and is gone the rest of the time.
 

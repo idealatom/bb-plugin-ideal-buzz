@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { ChangeEvent, FormEvent, MouseEvent, ReactElement, ReactNode, Ref } from "react";
+import type { ChangeEvent, FormEvent, ReactElement, ReactNode, Ref } from "react";
 import {
   definePluginApp,
   experimental_copyToClipboard,
@@ -349,54 +349,44 @@ function fileSize(bytes: number): string {
 
 const isImage = ({ name }: SharedFile) => /\.(png|jpe?g|gif|webp|avif|svg)$/i.test(name);
 const label = ({ name }: SharedFile) => `[${name.replace(/[[\]\\]/g, "\\$&")}]`;
-const fileUrl = (path: string) => `file://${path.split("/").map(encodeURIComponent).join("/")}`;
+const fileUrl = (hostId: string, path: string) =>
+  `/api/v1/hosts/${encodeURIComponent(hostId)}/files/${path.split(/[/\\]/).filter(Boolean).map(encodeURIComponent).join("/")}`;
 
-/**
- * The files of a message, apart from its text. They are links and images in bb's own Markdown, so plugins
- * that improve links and images in the chat do so here. A click opens a file in bb's side panel.
- */
-function Files({ files, threadId, state }: { files: SharedFile[]; threadId: string | null; state: BuzzState }) {
+/** The whole chip links to the copy on bb's machine. A click opens it in the side panel. */
+function Files({ files, hostId }: { files: SharedFile[]; hostId: string | null }) {
   const navigate = useBbNavigate();
   if (files.length === 0) return null;
-  const target = (path: string) => ({ kind: "host" as const, hostId: state.machine!, path });
-  const images = files.filter((file) => file.path && isImage(file));
+  const images = files.filter((file) => hostId && file.path && isImage(file));
   return (
     <div className="mt-2 flex flex-col items-start gap-1.5">
-      {images.length > 0 && (
+      {hostId && images.length > 0 && (
         <Markdown
           content={images.map((file) => `!${label(file)}(<${file.path!.replace(/[<>\\]/g, "\\$&")}>)`).join("\n")}
-          experimental_document={{ threadId: null, rootPath: "/", target: target(images[0]!.path!) }}
+          experimental_document={{ threadId: null, rootPath: "/", target: { kind: "host", hostId, path: images[0]!.path! } }}
         />
       )}
       {files.filter((file) => !images.includes(file)).map((file, index) => {
         const { name, size, path } = file;
-        const open = (event: MouseEvent) => {
-          event.preventDefault();
-          event.stopPropagation();
-          navigate.experimental_openFilePreview({ target: target(path!), location: null });
-        };
+        const target = hostId && path ? { kind: "host" as const, hostId, path } : null;
         return (
-          <Tip key={index} text={path ? undefined : "Not downloaded yet"}>
-            <div
-              onClickCapture={path ? open : undefined}
+          <Tip key={index} text={!path ? "Not downloaded yet" : !hostId ? "Machine unavailable" : undefined}>
+            <a
+              href={target ? fileUrl(target.hostId, target.path) : undefined}
+              onClick={(event) => {
+                if (!target) return;
+                event.preventDefault();
+                event.stopPropagation();
+                navigate.experimental_openFilePreview({ target, location: null });
+              }}
               className={cn(
                 "flex max-w-full items-center gap-2 rounded-md border border-border bg-background px-2.5 py-1.5 text-sm",
-                path && "cursor-pointer hover:bg-state-hover",
+                target && "cursor-pointer hover:bg-state-hover",
               )}
             >
               <Icon name="Paperclip" className="size-3.5 shrink-0 text-muted-foreground" />
-              {path
-                ? (
-                  <Markdown
-                    content={`${label(file)}(<${fileUrl(path)}>)`}
-                    className="min-w-0 wrap-anywhere"
-                    // Without a thread around, as on the Buzz page, bb would show a link to a file as plain text.
-                    experimental_document={threadId === null ? undefined : { threadId, rootPath: "/", target: { kind: "thread-storage", threadId, path: name } }}
-                  />
-                )
-                : <span className="min-w-0 wrap-anywhere text-muted-foreground">{name}</span>}
+              <span className={cn("min-w-0 wrap-anywhere", !target && "text-muted-foreground")}>{name}</span>
               <span className="shrink-0 text-xs text-muted-foreground">{fileSize(size)}</span>
-            </div>
+            </a>
           </Tip>
         );
       })}
@@ -478,7 +468,7 @@ function Bubble({ message, route, threadId, state, textRef }: {
         )}
       >
         <Markdown content={message.text} />
-        <Files files={message.files} threadId={threadId} state={state} />
+        <Files files={message.files} hostId={state.machine} />
       </div>
     </div>
   );
@@ -1277,40 +1267,46 @@ function RunningConversations() {
 }
 
 /** The person's round picture as a CSS image. */
-function avatarImage(person: Person, state: BuzzState): string {
+function avatarImage(person: Person, state: BuzzState, active: boolean): string {
   const picture = state.pictures[person.pubkey];
   const initial = [...initialOf(person)].map((char) => `&#${char.codePointAt(0)};`).join("");
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><clipPath id="c"><circle cx="8" cy="8" r="8"/></clipPath>${
+  const style = active ? "" : ' style="filter:grayscale(1);opacity:.6"';
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><clipPath id="c"><circle cx="8" cy="8" r="8"/></clipPath><g${style}>${
     picture
       ? `<image href="${picture}" width="16" height="16" preserveAspectRatio="xMidYMid slice" clip-path="url(#c)"/>`
       : `<circle cx="8" cy="8" r="8" fill="${colorOf(person)}"/><text x="8" y="11.5" text-anchor="middle" font-family="system-ui" font-size="10" font-weight="500" fill="white">${initial}</text>`
-  }</svg>`;
+  }</g></svg>`;
   return `url("data:image/svg+xml,${encodeURIComponent(svg)}")`;
 }
 
 /**
- * The people a thread is linked to right now, between the provider's icon and the title in the sidebar.
- * No picture means that its agent cannot reach anyone: the conversation ended or its server is not connected.
+ * Everyone who took part in a thread, in color while the link is active.
  * bb has no slot there, only a second line that makes the row taller, so a style sheet draws them.
  */
 function SidebarPeople({ state }: { state: BuzzState }) {
-  const peers = new Map<string, Person>();
-  const threads = new Map<string, Set<string>>();
+  const images = new Map<string, string>();
+  const threads = new Map<string, Map<string, string>>();
   for (const conversation of state.conversations) {
     const { peer, threadId, host } = conversation;
-    if (!threadId || !isLive(conversation) || host !== state.host || state.connection !== "online") continue;
-    peers.set(peer.pubkey, peer);
-    threads.set(threadId, (threads.get(threadId) ?? new Set()).add(peer.pubkey));
+    if (!threadId || conversation.status === "invited") continue;
+    const active = isLive(conversation) && host === state.host && state.connection === "online";
+    const people = threads.get(threadId) ?? new Map<string, string>();
+    // A new link to the same person takes precedence over any disconnected ones.
+    if (!active && people.has(peer.pubkey)) continue;
+    const image = `--buzz-${peer.pubkey}${active ? "" : "-inactive"}`;
+    if (!images.has(image)) images.set(image, avatarImage(peer, state, active));
+    people.set(peer.pubkey, image);
+    threads.set(threadId, people);
   }
-  const images = [...peers.values()].map((peer) => `--buzz-${peer.pubkey}: ${avatarImage(peer, state)};`);
+  const variables = [...images].map(([name, image]) => `${name}: ${image};`);
   const rows = [...threads].map(([threadId, people]) => {
-    const layers = [...people].map((pubkey, index) => `var(--buzz-${pubkey}) ${index * 20}px 0 / 16px 16px no-repeat`);
+    const layers = [...people.values()].map((image, index) => `var(${image}) ${index * 20}px 0 / 16px 16px no-repeat`);
     return `[data-sidebar-thread-id="${threadId}"] + span .bb-thread-title::before {
       content: ""; flex: none; align-self: center; width: ${people.size * 20 - 4}px; height: 16px; margin-right: 8px;
       background: ${layers.join(", ")};
     }`;
   });
-  return <style>{`:root { ${images.join(" ")} }\n${rows.join("\n")}`}</style>;
+  return <style>{`:root { ${variables.join(" ")} }\n${rows.join("\n")}`}</style>;
 }
 
 const DELIVERY = "data-buzz-delivery";
@@ -1350,6 +1346,23 @@ function FileCounts({ files }: { files: SharedFile[] }) {
   ));
 }
 
+/** Like bb's user message time, but each card has its own send time, even in a single delivery. */
+function ThreadTime({ at }: { at: number }) {
+  const date = new Date(at);
+  const time = date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  const year = date.getFullYear() === new Date().getFullYear() ? undefined : "numeric";
+  const label = isToday(at) ? time : `${date.toLocaleDateString([], { month: "short", day: "numeric", year })}, ${time}`;
+  return (
+    <time
+      dateTime={date.toISOString()}
+      title={date.toLocaleString([], { dateStyle: "full", timeStyle: "long" })}
+      className="whitespace-nowrap text-subtle-foreground opacity-0 transition-opacity group-hover/buzz:opacity-100 group-focus-within/buzz:opacity-100 [@media(hover:none)]:opacity-100"
+    >
+      {label}
+    </time>
+  );
+}
+
 /** The beginning of a message, on the same side as in the side panel, which a click opens at that message. */
 function MessageCard({ conversation, message, state }: {
   conversation: Conversation;
@@ -1360,28 +1373,32 @@ function MessageCard({ conversation, message, state }: {
   const { peer } = conversation;
   const { mine } = message;
   return (
-    <div
-      {...{ [CARD]: "" }}
+    <button
+      type="button"
+      onClick={() => panel.openTab({ tab: THREAD_TAB, target: { conversation: conversation.id, message: message.id } })}
       className={cn(
-        "flex w-[85%] min-w-0 flex-col rounded-lg border border-border px-3 py-2 text-sm text-foreground hover:bg-state-hover",
+        "group/buzz flex w-fit max-w-[70%] min-w-0 cursor-pointer flex-col text-left",
         mine ? "self-end" : "self-start",
       )}
     >
-      <button
-        type="button"
-        onClick={() => panel.openTab({ tab: THREAD_TAB, target: { conversation: conversation.id, message: message.id } })}
-        className="group flex min-w-0 cursor-pointer flex-col gap-1 text-left"
+      <span
+        {...{ [CARD]: "" }}
+        className="flex w-full min-w-0 flex-col gap-1 rounded-xl border border-border-seam bg-surface-recessed px-4 py-2.5 text-sm leading-relaxed text-foreground group-hover/buzz:bg-state-hover"
       >
         <span className="flex w-full min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
           <Route mine={mine} peer={peer} state={state} />
         </span>
         <span className="line-clamp-2 wrap-anywhere">{plain(message.text)}</span>
-        <span className="flex w-full items-center gap-2.5 text-xs text-muted-foreground">
-          <FileCounts files={message.files} />
-          <span className="ml-auto underline-offset-4 group-hover:text-foreground group-hover:underline">Show more</span>
-        </span>
-      </button>
-    </div>
+      </span>
+      <span className={cn(
+        "flex min-h-5 w-full flex-wrap-reverse items-center justify-end gap-x-2 px-[13px] text-xs text-muted-foreground",
+        !mine && "flex-row-reverse",
+      )}>
+        <ThreadTime at={message.createdAt} />
+        <FileCounts files={message.files} />
+        <span className="underline-offset-4 group-hover/buzz:text-foreground group-hover/buzz:underline">Show more</span>
+      </span>
+    </button>
   );
 }
 
