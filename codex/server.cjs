@@ -21,8 +21,8 @@ var __commonJS = (cb, mod2) => function __require() {
   }
 };
 var __export = (target, all) => {
-  for (var name in all)
-    __defProp(target, name, { get: all[name], enumerable: true });
+  for (var name2 in all)
+    __defProp(target, name2, { get: all[name2], enumerable: true });
 };
 var __copyProps = (to, from, except, desc) => {
   if (from && typeof from === "object" || typeof from === "function") {
@@ -4445,12 +4445,12 @@ function merge(a, b) {
   });
   return clone(a, def);
 }
-function partial(Class2, schema, mask, name = "partial") {
+function partial(Class2, schema, mask, name2 = "partial") {
   const currDef = schema._zod.def;
   const checks = currDef.checks;
   const hasChecks = checks && checks.length > 0;
   if (hasChecks) {
-    throw new Error(`.${name}() cannot be used on object schemas containing refinements`);
+    throw new Error(`.${name2}() cannot be used on object schemas containing refinements`);
   }
   const selected = mask ? new Set(maskedKeys(schema, mask)) : void 0;
   const newShape = {};
@@ -4885,7 +4885,7 @@ function newError(Definition) {
   return new Definition();
 }
 // @__NO_SIDE_EFFECTS__
-function $constructor(name, initializer3, proto, params) {
+function $constructor(name2, initializer3, proto, params) {
   const zodProto = {};
   function Internals(def) {
     this.def = def;
@@ -4903,10 +4903,10 @@ function $constructor(name, initializer3, proto, params) {
       } finally {
         _zodDesc.value = void 0;
       }
-    } else if (inst._zod.traits.has(name)) {
+    } else if (inst._zod.traits.has(name2)) {
       return;
     }
-    inst._zod.traits.add(name);
+    inst._zod.traits.add(name2);
     initializer3(inst, def);
     if (initialized) {
       const own2 = Object.getPrototypeOf(inst);
@@ -4932,7 +4932,7 @@ function $constructor(name, initializer3, proto, params) {
   const Parent = params?.Parent ?? Object;
   class Definition extends Parent {
   }
-  Object.defineProperty(Definition, "name", { value: name });
+  Object.defineProperty(Definition, "name", { value: name2 });
   function _(def) {
     const inst = params?.Parent ? newError(Definition) : this;
     init(inst, def);
@@ -4953,10 +4953,10 @@ function $constructor(name, initializer3, proto, params) {
     value: (inst) => {
       if (params?.Parent && inst instanceof params.Parent)
         return true;
-      return inst?._zod?.traits?.has(name);
+      return inst?._zod?.traits?.has(name2);
     }
   });
-  Object.defineProperty(_, "name", { value: name });
+  Object.defineProperty(_, "name", { value: name2 });
   return _;
 }
 function config(newConfig) {
@@ -4980,8 +4980,8 @@ var init_core = __esm({
       }
     };
     $ZodEncodeError = class extends Error {
-      constructor(name) {
-        super(`Encountered unidirectional transform during encode: ${name}`);
+      constructor(name2) {
+        super(`Encountered unidirectional transform during encode: ${name2}`);
         this.name = "ZodEncodeError";
       }
     };
@@ -16994,13 +16994,13 @@ ${code}
   return fn;
 }
 function addConstant(ctx, value) {
-  for (const [name2, v] of ctx.constants) {
+  for (const [name3, v] of ctx.constants) {
     if (v === value)
-      return name2;
+      return name3;
   }
-  const name = `c${ctx.constantCounter++}`;
-  ctx.constants.set(name, value);
-  return name;
+  const name2 = `c${ctx.constantCounter++}`;
+  ctx.constants.set(name2, value);
+  return name2;
 }
 function addUserConstant(ctx, fn) {
   ctx.definite = false;
@@ -26344,11 +26344,11 @@ var init_Refs = __esm({
         flags: { hasReferencedOpenAiAnyType: false },
         currentPath,
         propertyPath: void 0,
-        seen: new Map(Object.entries(_options.definitions).map(([name, def]) => [
+        seen: new Map(Object.entries(_options.definitions).map(([name2, def]) => [
           def._def,
           {
             def: def._def,
-            path: [..._options.basePath, _options.definitionPath, name],
+            path: [..._options.basePath, _options.definitionPath, name2],
             // Resolution of references will be forced even though seen, so it's ok that the schema is undefined here for now.
             jsonSchema: void 0
           }
@@ -27759,17 +27759,17 @@ var init_zodToJsonSchema = __esm({
     init_any();
     zodToJsonSchema = (schema, options2) => {
       const refs = getRefs(options2);
-      let definitions = typeof options2 === "object" && options2.definitions ? Object.entries(options2.definitions).reduce((acc, [name2, schema2]) => ({
+      let definitions = typeof options2 === "object" && options2.definitions ? Object.entries(options2.definitions).reduce((acc, [name3, schema2]) => ({
         ...acc,
-        [name2]: parseDef(schema2._def, {
+        [name3]: parseDef(schema2._def, {
           ...refs,
-          currentPath: [...refs.basePath, refs.definitionPath, name2]
+          currentPath: [...refs.basePath, refs.definitionPath, name3]
         }, true) ?? parseAnyDef(refs)
       }), {}) : void 0;
-      const name = typeof options2 === "string" ? options2 : options2?.nameStrategy === "title" ? void 0 : options2?.name;
-      const main = parseDef(schema._def, name === void 0 ? refs : {
+      const name2 = typeof options2 === "string" ? options2 : options2?.nameStrategy === "title" ? void 0 : options2?.name;
+      const main = parseDef(schema._def, name2 === void 0 ? refs : {
         ...refs,
-        currentPath: [...refs.basePath, refs.definitionPath, name]
+        currentPath: [...refs.basePath, refs.definitionPath, name2]
       }, false) ?? parseAnyDef(refs);
       const title = typeof options2 === "object" && options2.name !== void 0 && options2.nameStrategy === "title" ? options2.name : void 0;
       if (title !== void 0) {
@@ -27793,18 +27793,18 @@ var init_zodToJsonSchema = __esm({
           };
         }
       }
-      const combined = name === void 0 ? definitions ? {
+      const combined = name2 === void 0 ? definitions ? {
         ...main,
         [refs.definitionPath]: definitions
       } : main : {
         $ref: [
           ...refs.$refStrategy === "relative" ? [] : refs.basePath,
           refs.definitionPath,
-          name
+          name2
         ].join("/"),
         [refs.definitionPath]: {
           ...definitions,
-          [name]: main
+          [name2]: main
         }
       };
       if (refs.target === "jsonSchema7") {
@@ -29062,9 +29062,9 @@ var require_scope = __commonJS({
     exports2.ValueScope = exports2.ValueScopeName = exports2.Scope = exports2.varKinds = exports2.UsedValueState = void 0;
     var code_1 = require_code();
     var ValueError = class extends Error {
-      constructor(name) {
-        super(`CodeGen: "code" for ${name} not defined`);
-        this.value = name.value;
+      constructor(name2) {
+        super(`CodeGen: "code" for ${name2} not defined`);
+        this.value = name2.value;
       }
     };
     var UsedValueState;
@@ -29131,8 +29131,8 @@ var require_scope = __commonJS({
         var _a3;
         if (value.ref === void 0)
           throw new Error("CodeGen: ref must be passed in value");
-        const name = this.toName(nameOrPrefix);
-        const { prefix } = name;
+        const name2 = this.toName(nameOrPrefix);
+        const { prefix } = name2;
         const valueKey = (_a3 = value.key) !== null && _a3 !== void 0 ? _a3 : value.ref;
         let vs = this._values[prefix];
         if (vs) {
@@ -29142,12 +29142,12 @@ var require_scope = __commonJS({
         } else {
           vs = this._values[prefix] = /* @__PURE__ */ new Map();
         }
-        vs.set(valueKey, name);
+        vs.set(valueKey, name2);
         const s = this._scope[prefix] || (this._scope[prefix] = []);
         const itemIndex = s.length;
         s[itemIndex] = value.ref;
-        name.setValue(value, { property: prefix, itemIndex });
-        return name;
+        name2.setValue(value, { property: prefix, itemIndex });
+        return name2;
       }
       getValue(prefix, keyOrRef) {
         const vs = this._values[prefix];
@@ -29156,17 +29156,17 @@ var require_scope = __commonJS({
         return vs.get(keyOrRef);
       }
       scopeRefs(scopeName, values = this._values) {
-        return this._reduceValues(values, (name) => {
-          if (name.scopePath === void 0)
-            throw new Error(`CodeGen: name "${name}" has no value`);
-          return (0, code_1._)`${scopeName}${name.scopePath}`;
+        return this._reduceValues(values, (name2) => {
+          if (name2.scopePath === void 0)
+            throw new Error(`CodeGen: name "${name2}" has no value`);
+          return (0, code_1._)`${scopeName}${name2.scopePath}`;
         });
       }
       scopeCode(values = this._values, usedValues, getCode) {
-        return this._reduceValues(values, (name) => {
-          if (name.value === void 0)
-            throw new Error(`CodeGen: name "${name}" has no value`);
-          return name.value.code;
+        return this._reduceValues(values, (name2) => {
+          if (name2.value === void 0)
+            throw new Error(`CodeGen: name "${name2}" has no value`);
+          return name2.value.code;
         }, usedValues, getCode);
       }
       _reduceValues(values, valueCode, usedValues = {}, getCode) {
@@ -29176,20 +29176,20 @@ var require_scope = __commonJS({
           if (!vs)
             continue;
           const nameSet = usedValues[prefix] = usedValues[prefix] || /* @__PURE__ */ new Map();
-          vs.forEach((name) => {
-            if (nameSet.has(name))
+          vs.forEach((name2) => {
+            if (nameSet.has(name2))
               return;
-            nameSet.set(name, UsedValueState.Started);
-            let c = valueCode(name);
+            nameSet.set(name2, UsedValueState.Started);
+            let c = valueCode(name2);
             if (c) {
               const def = this.opts.es5 ? exports2.varKinds.var : exports2.varKinds.const;
-              code = (0, code_1._)`${code}${def} ${name} = ${c};${this.opts._n}`;
-            } else if (c = getCode === null || getCode === void 0 ? void 0 : getCode(name)) {
+              code = (0, code_1._)`${code}${def} ${name2} = ${c};${this.opts._n}`;
+            } else if (c = getCode === null || getCode === void 0 ? void 0 : getCode(name2)) {
               code = (0, code_1._)`${code}${c}${this.opts._n}`;
             } else {
-              throw new ValueError(name);
+              throw new ValueError(name2);
             }
-            nameSet.set(name, UsedValueState.Completed);
+            nameSet.set(name2, UsedValueState.Completed);
           });
         }
         return code;
@@ -29266,10 +29266,10 @@ var require_codegen = __commonJS({
       }
     };
     var Def = class extends Node {
-      constructor(varKind, name, rhs) {
+      constructor(varKind, name2, rhs) {
         super();
         this.varKind = varKind;
-        this.name = name;
+        this.name = name2;
         this.rhs = rhs;
       }
       render({ es5, _n }) {
@@ -29489,17 +29489,17 @@ var require_codegen = __commonJS({
       }
     };
     var ForRange = class extends For {
-      constructor(varKind, name, from, to) {
+      constructor(varKind, name2, from, to) {
         super();
         this.varKind = varKind;
-        this.name = name;
+        this.name = name2;
         this.from = from;
         this.to = to;
       }
       render(opts) {
         const varKind = opts.es5 ? scope_1.varKinds.var : this.varKind;
-        const { name, from, to } = this;
-        return `for(${varKind} ${name}=${from}; ${name}<${to}; ${name}++)` + super.render(opts);
+        const { name: name2, from, to } = this;
+        return `for(${varKind} ${name2}=${from}; ${name2}<${to}; ${name2}++)` + super.render(opts);
       }
       get names() {
         const names = addExprNames(super.names, this.from);
@@ -29507,11 +29507,11 @@ var require_codegen = __commonJS({
       }
     };
     var ForIter = class extends For {
-      constructor(loop, varKind, name, iterable) {
+      constructor(loop, varKind, name2, iterable) {
         super();
         this.loop = loop;
         this.varKind = varKind;
-        this.name = name;
+        this.name = name2;
         this.iterable = iterable;
       }
       render(opts) {
@@ -29528,9 +29528,9 @@ var require_codegen = __commonJS({
       }
     };
     var Func = class extends BlockNode {
-      constructor(name, args, async) {
+      constructor(name2, args, async) {
         super();
-        this.name = name;
+        this.name = name2;
         this.args = args;
         this.async = async;
       }
@@ -29617,10 +29617,10 @@ var require_codegen = __commonJS({
       }
       // reserves unique name in the external scope and assigns value to it
       scopeValue(prefixOrName, value) {
-        const name = this._extScope.value(prefixOrName, value);
-        const vs = this._values[name.prefix] || (this._values[name.prefix] = /* @__PURE__ */ new Set());
-        vs.add(name);
-        return name;
+        const name2 = this._extScope.value(prefixOrName, value);
+        const vs = this._values[name2.prefix] || (this._values[name2.prefix] = /* @__PURE__ */ new Set());
+        vs.add(name2);
+        return name2;
       }
       getScopeValue(prefix, keyOrRef) {
         return this._extScope.getValue(prefix, keyOrRef);
@@ -29634,11 +29634,11 @@ var require_codegen = __commonJS({
         return this._extScope.scopeCode(this._values);
       }
       _def(varKind, nameOrPrefix, rhs, constant) {
-        const name = this._scope.toName(nameOrPrefix);
+        const name2 = this._scope.toName(nameOrPrefix);
         if (rhs !== void 0 && constant)
-          this._constants[name.str] = rhs;
-        this._leafNode(new Def(varKind, name, rhs));
-        return name;
+          this._constants[name2.str] = rhs;
+        this._leafNode(new Def(varKind, name2, rhs));
+        return name2;
       }
       // `const` declaration (`var` in es5 mode)
       const(nameOrPrefix, rhs, _constant) {
@@ -29719,20 +29719,20 @@ var require_codegen = __commonJS({
       }
       // `for` statement for a range of values
       forRange(nameOrPrefix, from, to, forBody, varKind = this.opts.es5 ? scope_1.varKinds.var : scope_1.varKinds.let) {
-        const name = this._scope.toName(nameOrPrefix);
-        return this._for(new ForRange(varKind, name, from, to), () => forBody(name));
+        const name2 = this._scope.toName(nameOrPrefix);
+        return this._for(new ForRange(varKind, name2, from, to), () => forBody(name2));
       }
       // `for-of` statement (in es5 mode replace with a normal for loop)
       forOf(nameOrPrefix, iterable, forBody, varKind = scope_1.varKinds.const) {
-        const name = this._scope.toName(nameOrPrefix);
+        const name2 = this._scope.toName(nameOrPrefix);
         if (this.opts.es5) {
           const arr = iterable instanceof code_1.Name ? iterable : this.var("_arr", iterable);
           return this.forRange("_i", 0, (0, code_1._)`${arr}.length`, (i2) => {
-            this.var(name, (0, code_1._)`${arr}[${i2}]`);
-            forBody(name);
+            this.var(name2, (0, code_1._)`${arr}[${i2}]`);
+            forBody(name2);
           });
         }
-        return this._for(new ForIter("of", varKind, name, iterable), () => forBody(name));
+        return this._for(new ForIter("of", varKind, name2, iterable), () => forBody(name2));
       }
       // `for-in` statement.
       // With option `ownProperties` replaced with a `for-of` loop for object keys
@@ -29740,8 +29740,8 @@ var require_codegen = __commonJS({
         if (this.opts.ownProperties) {
           return this.forOf(nameOrPrefix, (0, code_1._)`Object.keys(${obj})`, forBody);
         }
-        const name = this._scope.toName(nameOrPrefix);
-        return this._for(new ForIter("in", varKind, name, obj), () => forBody(name));
+        const name2 = this._scope.toName(nameOrPrefix);
+        return this._for(new ForIter("in", varKind, name2, obj), () => forBody(name2));
       }
       // end `for` loop
       endFor() {
@@ -29806,8 +29806,8 @@ var require_codegen = __commonJS({
         return this;
       }
       // `function` heading (or definition if funcBody is passed)
-      func(name, args = code_1.nil, async, funcBody) {
-        this._blockNode(new Func(name, args, async));
+      func(name2, args = code_1.nil, async, funcBody) {
+        this._blockNode(new Func(name2, args, async));
         if (funcBody)
           this.code(funcBody).endFunc();
         return this;
@@ -32554,10 +32554,10 @@ var require_schemes = __commonJS({
         "urn:uuid"
       ]
     );
-    function isValidSchemeName(name) {
+    function isValidSchemeName(name2) {
       return supportedSchemeNames.indexOf(
         /** @type {*} */
-        name
+        name2
       ) !== -1;
     }
     function wsIsSecure(wsComponent) {
@@ -33586,10 +33586,10 @@ var require_core = __commonJS({
         return this;
       }
       // Add format
-      addFormat(name, format) {
+      addFormat(name2, format) {
         if (typeof format == "string")
           format = new RegExp(format);
-        this.formats[name] = format;
+        this.formats[name2] = format;
         return this;
       }
       errorsText(errors = this.errors, { separator = ", ", dataVar = "data" } = {}) {
@@ -33706,10 +33706,10 @@ var require_core = __commonJS({
           this.addSchema(optsSchemas[key], key);
     }
     function addInitialFormats() {
-      for (const name in this.opts.formats) {
-        const format = this.opts.formats[name];
+      for (const name2 in this.opts.formats) {
+        const format = this.opts.formats[name2];
         if (format)
-          this.addFormat(name, format);
+          this.addFormat(name2, format);
       }
     }
     function addInitialKeywords(defs) {
@@ -36162,11 +36162,11 @@ var require_dist = __commonJS({
         (0, limit_1.default)(ajv);
       return ajv;
     };
-    formatsPlugin.get = (name, mode = "full") => {
+    formatsPlugin.get = (name2, mode = "full") => {
       const formats = mode === "fast" ? formats_1.fastFormats : formats_1.fullFormats;
-      const f = formats[name];
+      const f = formats[name2];
       if (!f)
-        throw new Error(`Unknown format "${name}"`);
+        throw new Error(`Unknown format "${name2}"`);
       return f;
     };
     function addFormats(ajv, list, fs, exportName) {
@@ -36920,34 +36920,34 @@ var init_uriTemplate = __esm({
 });
 
 // node_modules/@modelcontextprotocol/sdk/dist/esm/shared/toolNameValidation.js
-function validateToolName(name) {
+function validateToolName(name2) {
   const warnings = [];
-  if (name.length === 0) {
+  if (name2.length === 0) {
     return {
       isValid: false,
       warnings: ["Tool name cannot be empty"]
     };
   }
-  if (name.length > 128) {
+  if (name2.length > 128) {
     return {
       isValid: false,
-      warnings: [`Tool name exceeds maximum length of 128 characters (current: ${name.length})`]
+      warnings: [`Tool name exceeds maximum length of 128 characters (current: ${name2.length})`]
     };
   }
-  if (name.includes(" ")) {
+  if (name2.includes(" ")) {
     warnings.push("Tool name contains spaces, which may cause parsing issues");
   }
-  if (name.includes(",")) {
+  if (name2.includes(",")) {
     warnings.push("Tool name contains commas, which may cause parsing issues");
   }
-  if (name.startsWith("-") || name.endsWith("-")) {
+  if (name2.startsWith("-") || name2.endsWith("-")) {
     warnings.push("Tool name starts or ends with a dash, which may cause parsing issues in some contexts");
   }
-  if (name.startsWith(".") || name.endsWith(".")) {
+  if (name2.startsWith(".") || name2.endsWith(".")) {
     warnings.push("Tool name starts or ends with a dot, which may cause parsing issues in some contexts");
   }
-  if (!TOOL_NAME_REGEX.test(name)) {
-    const invalidChars = name.split("").filter((char) => !/[A-Za-z0-9._-]/.test(char)).filter((char, index, arr) => arr.indexOf(char) === index);
+  if (!TOOL_NAME_REGEX.test(name2)) {
+    const invalidChars = name2.split("").filter((char) => !/[A-Za-z0-9._-]/.test(char)).filter((char, index, arr) => arr.indexOf(char) === index);
     warnings.push(`Tool name contains invalid characters: ${invalidChars.map((c) => `"${c}"`).join(", ")}`, "Allowed characters are: A-Z, a-z, 0-9, underscore (_), dash (-), and dot (.)");
     return {
       isValid: false,
@@ -36959,9 +36959,9 @@ function validateToolName(name) {
     warnings
   };
 }
-function issueToolNameWarning(name, warnings) {
+function issueToolNameWarning(name2, warnings) {
   if (warnings.length > 0) {
-    console.warn(`Tool name validation warning for "${name}":`);
+    console.warn(`Tool name validation warning for "${name2}":`);
     for (const warning of warnings) {
       console.warn(`  - ${warning}`);
     }
@@ -36970,9 +36970,9 @@ function issueToolNameWarning(name, warnings) {
     console.warn("See SEP: Specify Format for Tool Names (https://github.com/modelcontextprotocol/modelcontextprotocol/issues/986) for more details.");
   }
 }
-function validateAndWarnToolName(name) {
-  const result = validateToolName(name);
-  issueToolNameWarning(name, result.warnings);
+function validateAndWarnToolName(name2) {
+  const result = validateToolName(name2);
+  issueToolNameWarning(name2, result.warnings);
   return result.isValid;
 }
 var TOOL_NAME_REGEX;
@@ -36990,13 +36990,13 @@ var init_mcp_server = __esm({
       constructor(_mcpServer) {
         this._mcpServer = _mcpServer;
       }
-      registerToolTask(name, config2, handler) {
+      registerToolTask(name2, config2, handler) {
         const execution = { taskSupport: "required", ...config2.execution };
         if (execution.taskSupport === "forbidden") {
-          throw new Error(`Cannot register task-based tool '${name}' with taskSupport 'forbidden'. Use registerTool() instead.`);
+          throw new Error(`Cannot register task-based tool '${name2}' with taskSupport 'forbidden'. Use registerTool() instead.`);
         }
         const mcpServerInternal = this._mcpServer;
-        return mcpServerInternal._createRegisteredTool(name, config2.title, config2.description, config2.inputSchema, config2.outputSchema, config2.annotations, execution, config2._meta, handler);
+        return mcpServerInternal._createRegisteredTool(name2, config2.title, config2.description, config2.inputSchema, config2.outputSchema, config2.annotations, execution, config2._meta, handler);
       }
     };
   }
@@ -37081,11 +37081,11 @@ function promptArgumentsFromSchema(schema) {
   const shape = getObjectShape(schema);
   if (!shape)
     return [];
-  return Object.entries(shape).map(([name, field]) => {
+  return Object.entries(shape).map(([name2, field]) => {
     const description = getSchemaDescription(field);
     const isOptional = isSchemaOptional(field);
     return {
-      name,
+      name: name2,
       description,
       required: !isOptional
     };
@@ -37187,9 +37187,9 @@ var init_mcp = __esm({
           }
         });
         this.server.setRequestHandler(ListToolsRequestSchema, () => ({
-          tools: Object.entries(this._registeredTools).filter(([, tool]) => tool.enabled).map(([name, tool]) => {
+          tools: Object.entries(this._registeredTools).filter(([, tool]) => tool.enabled).map(([name2, tool]) => {
             const toolDefinition = {
-              name,
+              name: name2,
               title: tool.title,
               description: tool.description,
               inputSchema: (() => {
@@ -37464,8 +37464,8 @@ var init_mcp = __esm({
           return { resources: [...resources, ...templateResources] };
         });
         this.server.setRequestHandler(ListResourceTemplatesRequestSchema, async () => {
-          const resourceTemplates = Object.entries(this._registeredResourceTemplates).map(([name, template]) => ({
-            name,
+          const resourceTemplates = Object.entries(this._registeredResourceTemplates).map(([name2, template]) => ({
+            name: name2,
             uriTemplate: template.resourceTemplate.uriTemplate.toString(),
             ...template.metadata
           }));
@@ -37502,9 +37502,9 @@ var init_mcp = __esm({
           }
         });
         this.server.setRequestHandler(ListPromptsRequestSchema, () => ({
-          prompts: Object.entries(this._registeredPrompts).filter(([, prompt]) => prompt.enabled).map(([name, prompt]) => {
+          prompts: Object.entries(this._registeredPrompts).filter(([, prompt]) => prompt.enabled).map(([name2, prompt]) => {
             return {
-              name,
+              name: name2,
               title: prompt.title,
               description: prompt.description,
               arguments: prompt.argsSchema ? promptArgumentsFromSchema(prompt.argsSchema) : void 0
@@ -37537,7 +37537,7 @@ var init_mcp = __esm({
         });
         this._promptHandlersInitialized = true;
       }
-      resource(name, uriOrTemplate, ...rest) {
+      resource(name2, uriOrTemplate, ...rest) {
         let metadata;
         if (typeof rest[0] === "object") {
           metadata = rest.shift();
@@ -37547,42 +37547,42 @@ var init_mcp = __esm({
           if (this._registeredResources[uriOrTemplate]) {
             throw new Error(`Resource ${uriOrTemplate} is already registered`);
           }
-          const registeredResource = this._createRegisteredResource(name, void 0, uriOrTemplate, metadata, readCallback);
+          const registeredResource = this._createRegisteredResource(name2, void 0, uriOrTemplate, metadata, readCallback);
           this.setResourceRequestHandlers();
           this.sendResourceListChanged();
           return registeredResource;
         } else {
-          if (this._registeredResourceTemplates[name]) {
-            throw new Error(`Resource template ${name} is already registered`);
+          if (this._registeredResourceTemplates[name2]) {
+            throw new Error(`Resource template ${name2} is already registered`);
           }
-          const registeredResourceTemplate = this._createRegisteredResourceTemplate(name, void 0, uriOrTemplate, metadata, readCallback);
+          const registeredResourceTemplate = this._createRegisteredResourceTemplate(name2, void 0, uriOrTemplate, metadata, readCallback);
           this.setResourceRequestHandlers();
           this.sendResourceListChanged();
           return registeredResourceTemplate;
         }
       }
-      registerResource(name, uriOrTemplate, config2, readCallback) {
+      registerResource(name2, uriOrTemplate, config2, readCallback) {
         if (typeof uriOrTemplate === "string") {
           if (this._registeredResources[uriOrTemplate]) {
             throw new Error(`Resource ${uriOrTemplate} is already registered`);
           }
-          const registeredResource = this._createRegisteredResource(name, config2.title, uriOrTemplate, config2, readCallback);
+          const registeredResource = this._createRegisteredResource(name2, config2.title, uriOrTemplate, config2, readCallback);
           this.setResourceRequestHandlers();
           this.sendResourceListChanged();
           return registeredResource;
         } else {
-          if (this._registeredResourceTemplates[name]) {
-            throw new Error(`Resource template ${name} is already registered`);
+          if (this._registeredResourceTemplates[name2]) {
+            throw new Error(`Resource template ${name2} is already registered`);
           }
-          const registeredResourceTemplate = this._createRegisteredResourceTemplate(name, config2.title, uriOrTemplate, config2, readCallback);
+          const registeredResourceTemplate = this._createRegisteredResourceTemplate(name2, config2.title, uriOrTemplate, config2, readCallback);
           this.setResourceRequestHandlers();
           this.sendResourceListChanged();
           return registeredResourceTemplate;
         }
       }
-      _createRegisteredResource(name, title, uri, metadata, readCallback) {
+      _createRegisteredResource(name2, title, uri, metadata, readCallback) {
         const registeredResource = {
-          name,
+          name: name2,
           title,
           metadata,
           readCallback,
@@ -37612,7 +37612,7 @@ var init_mcp = __esm({
         this._registeredResources[uri] = registeredResource;
         return registeredResource;
       }
-      _createRegisteredResourceTemplate(name, title, template, metadata, readCallback) {
+      _createRegisteredResourceTemplate(name2, title, template, metadata, readCallback) {
         const registeredResourceTemplate = {
           resourceTemplate: template,
           title,
@@ -37623,8 +37623,8 @@ var init_mcp = __esm({
           enable: () => registeredResourceTemplate.update({ enabled: true }),
           remove: () => registeredResourceTemplate.update({ name: null }),
           update: (updates) => {
-            if (typeof updates.name !== "undefined" && updates.name !== name) {
-              delete this._registeredResourceTemplates[name];
+            if (typeof updates.name !== "undefined" && updates.name !== name2) {
+              delete this._registeredResourceTemplates[name2];
               if (updates.name)
                 this._registeredResourceTemplates[updates.name] = registeredResourceTemplate;
             }
@@ -37641,7 +37641,7 @@ var init_mcp = __esm({
             this.sendResourceListChanged();
           }
         };
-        this._registeredResourceTemplates[name] = registeredResourceTemplate;
+        this._registeredResourceTemplates[name2] = registeredResourceTemplate;
         const variableNames = template.uriTemplate.variableNames;
         const hasCompleter = Array.isArray(variableNames) && variableNames.some((v) => !!template.completeCallback(v));
         if (hasCompleter) {
@@ -37649,7 +37649,7 @@ var init_mcp = __esm({
         }
         return registeredResourceTemplate;
       }
-      _createRegisteredPrompt(name, title, description, argsSchema, callback) {
+      _createRegisteredPrompt(name2, title, description, argsSchema, callback) {
         const registeredPrompt = {
           title,
           description,
@@ -37660,8 +37660,8 @@ var init_mcp = __esm({
           enable: () => registeredPrompt.update({ enabled: true }),
           remove: () => registeredPrompt.update({ name: null }),
           update: (updates) => {
-            if (typeof updates.name !== "undefined" && updates.name !== name) {
-              delete this._registeredPrompts[name];
+            if (typeof updates.name !== "undefined" && updates.name !== name2) {
+              delete this._registeredPrompts[name2];
               if (updates.name)
                 this._registeredPrompts[updates.name] = registeredPrompt;
             }
@@ -37678,7 +37678,7 @@ var init_mcp = __esm({
             this.sendPromptListChanged();
           }
         };
-        this._registeredPrompts[name] = registeredPrompt;
+        this._registeredPrompts[name2] = registeredPrompt;
         if (argsSchema) {
           const hasCompletable = Object.values(argsSchema).some((field) => {
             const inner = field instanceof ZodOptional2 ? field._def?.innerType : field;
@@ -37690,8 +37690,8 @@ var init_mcp = __esm({
         }
         return registeredPrompt;
       }
-      _createRegisteredTool(name, title, description, inputSchema, outputSchema, annotations, execution, _meta, handler) {
-        validateAndWarnToolName(name);
+      _createRegisteredTool(name2, title, description, inputSchema, outputSchema, annotations, execution, _meta, handler) {
+        validateAndWarnToolName(name2);
         const registeredTool = {
           title,
           description,
@@ -37706,11 +37706,11 @@ var init_mcp = __esm({
           enable: () => registeredTool.update({ enabled: true }),
           remove: () => registeredTool.update({ name: null }),
           update: (updates) => {
-            if (typeof updates.name !== "undefined" && updates.name !== name) {
+            if (typeof updates.name !== "undefined" && updates.name !== name2) {
               if (typeof updates.name === "string") {
                 validateAndWarnToolName(updates.name);
               }
-              delete this._registeredTools[name];
+              delete this._registeredTools[name2];
               if (updates.name)
                 this._registeredTools[updates.name] = registeredTool;
             }
@@ -37733,7 +37733,7 @@ var init_mcp = __esm({
             this.sendToolListChanged();
           }
         };
-        this._registeredTools[name] = registeredTool;
+        this._registeredTools[name2] = registeredTool;
         this.setToolRequestHandlers();
         this.sendToolListChanged();
         return registeredTool;
@@ -37741,9 +37741,9 @@ var init_mcp = __esm({
       /**
        * tool() implementation. Parses arguments passed to overrides defined above.
        */
-      tool(name, ...rest) {
-        if (this._registeredTools[name]) {
-          throw new Error(`Tool ${name} is already registered`);
+      tool(name2, ...rest) {
+        if (this._registeredTools[name2]) {
+          throw new Error(`Tool ${name2} is already registered`);
         }
         let description;
         let inputSchema;
@@ -37761,27 +37761,27 @@ var init_mcp = __esm({
             }
           } else if (typeof firstArg === "object" && firstArg !== null) {
             if (Object.values(firstArg).some((v) => typeof v === "object" && v !== null)) {
-              throw new Error(`Tool ${name} expected a Zod schema or ToolAnnotations, but received an unrecognized object`);
+              throw new Error(`Tool ${name2} expected a Zod schema or ToolAnnotations, but received an unrecognized object`);
             }
             annotations = rest.shift();
           }
         }
         const callback = rest[0];
-        return this._createRegisteredTool(name, void 0, description, inputSchema, outputSchema, annotations, { taskSupport: "forbidden" }, void 0, callback);
+        return this._createRegisteredTool(name2, void 0, description, inputSchema, outputSchema, annotations, { taskSupport: "forbidden" }, void 0, callback);
       }
       /**
        * Registers a tool with a config object and callback.
        */
-      registerTool(name, config2, cb) {
-        if (this._registeredTools[name]) {
-          throw new Error(`Tool ${name} is already registered`);
+      registerTool(name2, config2, cb) {
+        if (this._registeredTools[name2]) {
+          throw new Error(`Tool ${name2} is already registered`);
         }
         const { title, description, inputSchema, outputSchema, annotations, _meta } = config2;
-        return this._createRegisteredTool(name, title, description, inputSchema, outputSchema, annotations, { taskSupport: "forbidden" }, _meta, cb);
+        return this._createRegisteredTool(name2, title, description, inputSchema, outputSchema, annotations, { taskSupport: "forbidden" }, _meta, cb);
       }
-      prompt(name, ...rest) {
-        if (this._registeredPrompts[name]) {
-          throw new Error(`Prompt ${name} is already registered`);
+      prompt(name2, ...rest) {
+        if (this._registeredPrompts[name2]) {
+          throw new Error(`Prompt ${name2} is already registered`);
         }
         let description;
         if (typeof rest[0] === "string") {
@@ -37792,7 +37792,7 @@ var init_mcp = __esm({
           argsSchema = rest.shift();
         }
         const cb = rest[0];
-        const registeredPrompt = this._createRegisteredPrompt(name, void 0, description, argsSchema, cb);
+        const registeredPrompt = this._createRegisteredPrompt(name2, void 0, description, argsSchema, cb);
         this.setPromptRequestHandlers();
         this.sendPromptListChanged();
         return registeredPrompt;
@@ -37800,12 +37800,12 @@ var init_mcp = __esm({
       /**
        * Registers a prompt with a config object and callback.
        */
-      registerPrompt(name, config2, cb) {
-        if (this._registeredPrompts[name]) {
-          throw new Error(`Prompt ${name} is already registered`);
+      registerPrompt(name2, config2, cb) {
+        if (this._registeredPrompts[name2]) {
+          throw new Error(`Prompt ${name2} is already registered`);
         }
         const { title, description, argsSchema } = config2;
-        const registeredPrompt = this._createRegisteredPrompt(name, title, description, argsSchema, cb);
+        const registeredPrompt = this._createRegisteredPrompt(name2, title, description, argsSchema, cb);
         this.setPromptRequestHandlers();
         this.sendPromptListChanged();
         return registeredPrompt;
@@ -38797,8 +38797,8 @@ function validateField(field) {
     throw new TypeError('param "ORDER" is invalid: expected bigint, got ' + typeof field.ORDER);
   asafenumber(field.BYTES, "BYTES");
   asafenumber(field.BITS, "BITS");
-  for (const name of FIELD_FIELDS)
-    afunction(field[name], "field." + name);
+  for (const name2 of FIELD_FIELDS)
+    afunction(field[name2], "field." + name2);
   if (field.BYTES < 1 || field.BITS < 1)
     throw new Error("invalid field: expected BYTES/BITS > 0");
   if (field.ORDER <= _1n2)
@@ -42377,9 +42377,9 @@ var require_extension = __commonJS({
   "node_modules/ws/lib/extension.js"(exports2, module2) {
     "use strict";
     var { tokenChars } = require_validation2();
-    function push(dest, name, elem) {
-      if (dest[name] === void 0) dest[name] = [elem];
-      else dest[name].push(elem);
+    function push(dest, name2, elem) {
+      if (dest[name2] === void 0) dest[name2] = [elem];
+      else dest[name2].push(elem);
     }
     function parse3(header) {
       const offers = /* @__PURE__ */ Object.create(null);
@@ -42405,12 +42405,12 @@ var require_extension = __commonJS({
               throw new SyntaxError(`Unexpected character at index ${i2}`);
             }
             if (end === -1) end = i2;
-            const name = header.slice(start, end);
+            const name2 = header.slice(start, end);
             if (code === 44) {
-              push(offers, name, params);
+              push(offers, name2, params);
               params = /* @__PURE__ */ Object.create(null);
             } else {
-              extensionName = name;
+              extensionName = name2;
             }
             start = end = -1;
           } else {
@@ -44054,8 +44054,8 @@ function parsePicture(value) {
   if (typeof value !== "string" || value.length > 4e4) return null;
   return /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+=*$/.test(value) ? value : null;
 }
-function safeFileName(name) {
-  const clean2 = name.replace(/[/\\\p{Cc}]/gu, "_").replace(/^\.+/, "_").slice(-100);
+function safeFileName(name2) {
+  const clean2 = name2.replace(/[/\\\p{Cc}]/gu, "_").replace(/^\.+/, "_").slice(-100);
   return clean2 || "file";
 }
 function parseFile(imeta) {
@@ -44111,7 +44111,7 @@ var init_buzz = __esm({
     SILENCE_MS = 75e3;
     now = () => Math.floor(Date.now() / 1e3);
     sha2562 = (data) => (0, import_node_crypto.createHash)("sha256").update(data).digest("hex");
-    tag = (event, name) => event.tags.find((t) => t[0] === name)?.[1];
+    tag = (event, name2) => event.tags.find((t) => t[0] === name2)?.[1];
     BuzzClient = class {
       pubkey;
       #key;
@@ -44243,9 +44243,9 @@ var init_buzz = __esm({
         return this.#subscribe("profiles", [{ kinds: [KIND.profile] }], (events) => {
           for (const event of events) {
             try {
-              const { name, picture } = JSON.parse(event.content);
-              if (typeof name === "string" && name.trim())
-                on(event.pubkey, { name: name.trim().slice(0, 60), picture: parsePicture(picture) });
+              const { name: name2, picture } = JSON.parse(event.content);
+              if (typeof name2 === "string" && name2.trim())
+                on(event.pubkey, { name: name2.trim().slice(0, 60), picture: parsePicture(picture) });
             } catch {
             }
           }
@@ -44279,15 +44279,15 @@ var init_buzz = __esm({
         if (this.#subs.delete(previous)) this.#ws.send(JSON.stringify(["CLOSE", previous]));
         return loaded;
       }
-      async publishProfile({ name, picture }) {
-        const content = JSON.stringify(picture ? { name, picture } : { name });
+      async publishProfile({ name: name2, picture }) {
+        const content = JSON.stringify(picture ? { name: name2, picture } : { name: name2 });
         await this.#send("EVENT", this.#sign(KIND.profile, [], content));
       }
-      async createChannel(name, peer) {
+      async createChannel(name2, peer) {
         const channel = (0, import_node_crypto.randomUUID)();
         const channelTags = [
           ["h", channel],
-          ["name", name.slice(0, 80)],
+          ["name", name2.slice(0, 80)],
           ["visibility", "private"],
           ["channel_type", "stream"]
         ];
@@ -44345,7 +44345,7 @@ var init_buzz = __esm({
         const event = this.#sign(KIND.blossom, tags, verb);
         return `Nostr ${Buffer.from(JSON.stringify(event)).toString("base64url")}`;
       }
-      async upload(name, data) {
+      async upload(name2, data) {
         const sha = sha2562(data);
         const response = await fetch(`https://${this.#host}/upload`, {
           method: "PUT",
@@ -44356,9 +44356,9 @@ var init_buzz = __esm({
             authorization: this.#fileAuth("upload", sha)
           }
         });
-        if (!response.ok) throw new Error(`Upload of ${name} failed: ${(await response.text()).slice(0, 200)}`);
+        if (!response.ok) throw new Error(`Upload of ${name2} failed: ${(await response.text()).slice(0, 200)}`);
         const blob = await response.json();
-        return { name: safeFileName(name), url: blob.url, mime: blob.type, size: blob.size, sha256: sha };
+        return { name: safeFileName(name2), url: blob.url, mime: blob.type, size: blob.size, sha256: sha };
       }
       async download(file2) {
         if (new URL(file2.url).host !== this.#host) throw new Error("the file is on another server");
@@ -44404,7 +44404,7 @@ var init_store = __esm({
   "store.ts"() {
     "use strict";
     init_buzz();
-    shared = ({ name, size, path }) => ({ name, size, path: path ?? null });
+    shared = ({ name: name2, size, path }) => ({ name: name2, size, path: path ?? null });
     MIGRATIONS = [
       `CREATE TABLE conversations (
     id TEXT PRIMARY KEY, peer TEXT NOT NULL, topic TEXT NOT NULL, direction TEXT NOT NULL,
@@ -44462,8 +44462,8 @@ var init_store = __esm({
       profile(host, pubkey) {
         return this.#db.prepare("SELECT name, picture FROM profiles WHERE host = ? AND pubkey = ?").get(host, pubkey);
       }
-      setProfile(host, pubkey, { name, picture }) {
-        this.#db.prepare("INSERT OR REPLACE INTO profiles (host, pubkey, name, picture) VALUES (?, ?, ?, ?)").run(host, pubkey, name, picture);
+      setProfile(host, pubkey, { name: name2, picture }) {
+        this.#db.prepare("INSERT OR REPLACE INTO profiles (host, pubkey, name, picture) VALUES (?, ?, ?, ?)").run(host, pubkey, name2, picture);
       }
       /** Other people's pictures by pubkey. Where someone has several, the active server's counts. */
       pictures(host, me) {
@@ -44659,9 +44659,9 @@ function codexAt(path) {
       const reason = error62?.message ?? stderr.trim();
       throw /is archived|no rollout found/.test(reason) ? new ThreadGone(reason) : new Error(`Codex did not take the message: ${reason}`);
     },
-    create: (folder, name) => ask(async (call) => {
+    create: (folder, name2) => ask(async (call) => {
       const { thread } = await call("thread/start", { cwd: folder });
-      await call("thread/name/set", { threadId: thread.id, name });
+      await call("thread/name/set", { threadId: thread.id, name: name2 });
       return thread.id;
     }),
     lastActive: (threadId) => ask(async (call) => (await call("thread/read", { threadId })).thread.updatedAt * 1e3),
@@ -44684,7 +44684,7 @@ function codexAt(path) {
       let cursor = null;
       do {
         const { data, nextCursor } = await call("project/list", { cursor });
-        for (const { name, roots } of data) if (roots[0]) projects.push({ name, folder: roots[0].path });
+        for (const { name: name2, roots } of data) if (roots[0]) projects.push({ name: name2, folder: roots[0].path });
         cursor = nextCursor;
       } while (cursor);
       return projects;
@@ -44858,24 +44858,24 @@ var init_bridge = __esm({
       // ---- The server ----
       /** The connection to the server in the settings, kept while this process lives. */
       async #connect() {
-        const { server: server2, name } = this.settings();
+        const { server: server2, name: name2 } = this.settings();
         let link = this.#link;
-        if (!link || link.ended || link.server !== server2 || link.name !== name) {
+        if (!link || link.ended || link.server !== server2 || link.name !== name2) {
           link?.client.close();
           if (!server2) throw new Error("Buzz has no server yet. Your user connects to one on the Buzz page in the Codex app.");
-          this.#link = link = this.#open(server2, name);
+          this.#link = link = this.#open(server2, name2);
         }
         await link.ready;
         return link;
       }
-      #open(server2, name) {
+      #open(server2, name2) {
         const client = new BuzzClient(server2, this.#key);
         const connected = client.connect(this.#stop.signal);
         const closed = connected.then((connection) => connection.closed);
         const lost = closed.then((reason) => Promise.reject(new Error(`${server2}: ${reason}`)));
         const link = {
           server: server2,
-          name,
+          name: name2,
           client,
           members: [],
           closed,
@@ -44887,7 +44887,7 @@ var init_bridge = __esm({
               client.watchMembers((members2) => link.members = members2)
             ])]);
             const profile = this.#store.profile(server2, this.#me);
-            const mine = { name: name ?? profile?.name ?? (0, import_node_os.userInfo)().username, picture: profile?.picture ?? null };
+            const mine = { name: name2 ?? profile?.name ?? (0, import_node_os.userInfo)().username, picture: profile?.picture ?? null };
             if (profile?.name === mine.name) return;
             await client.publishProfile(mine);
             this.#store.setProfile(server2, this.#me, mine);
@@ -45225,12 +45225,12 @@ var init_bridge = __esm({
         };
       }
       /** By name, or by public key. No name is as long as a key. */
-      #find({ server: server2, members: members2 }, name) {
+      #find({ server: server2, members: members2 }, name2) {
         const people = members2.filter((m) => m.pubkey !== this.#me);
-        const matches = people.filter((m) => m.pubkey === name || this.#nameOf(server2, m.pubkey).toLowerCase() === name.trim().toLowerCase());
+        const matches = people.filter((m) => m.pubkey === name2 || this.#nameOf(server2, m.pubkey).toLowerCase() === name2.trim().toLowerCase());
         if (matches.length === 1) return matches[0];
         const known = people.map((m) => this.#nameOf(server2, m.pubkey)).join(", ") || "nobody yet";
-        throw new Error(`${matches.length === 0 ? "No one" : "More than one person"} is called ${name}. People in Buzz: ${known}`);
+        throw new Error(`${matches.length === 0 ? "No one" : "More than one person"} is called ${name2}. People in Buzz: ${known}`);
       }
       async start(threadId, { to, topic, message: message2, files: files2 }) {
         const link = await this.#connect();
@@ -45345,11 +45345,7 @@ end if`;
 
 // codex/server.ts
 var server_exports = {};
-async function setup([invite, name]) {
-  await bridge.change({ server: invite, name });
-  codex.showPage("/");
-}
-var import_node_crypto3, import_node_os2, import_node_path3, icons, command, codexPath, setupArgs, home, codex, bridge, server, inThread, conversation, message, files, page, forPage, change;
+var import_node_crypto3, import_node_os2, import_node_path3, icons, command, invite, name, home, codex, bridge, server, inThread, conversation, message, files, page, forPage, change;
 var init_server3 = __esm({
   "codex/server.ts"() {
     "use strict";
@@ -45370,9 +45366,9 @@ var init_server3 = __esm({
       sizes: ["any"],
       src: `data:image/svg+xml;base64,${Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">\n  <rect x="7.75" y="5.75" width="8.5" height="15" rx="4.25"/>\n  <path d="M7.75 10A3.7 3.7 0 1 0 7.75 16M16.25 10A3.7 3.7 0 1 1 16.25 16"/>\n  <circle cx="10.4" cy="10" r="1" fill="#000" stroke="none"/>\n  <circle cx="13.6" cy="10" r="1" fill="#000" stroke="none"/>\n  <path d="M7.75 13.75h8.5M8 17.25h8M10 6l-1.5-2.75M14 6l1.5-2.75"/>\n</svg>\n'.replaceAll("#000", color)).toString("base64")}`
     }));
-    [command, codexPath, ...setupArgs] = process.argv.slice(2);
+    [command, invite, name] = process.argv.slice(2);
     home = (0, import_node_path3.join)(process.env.CODEX_HOME || (0, import_node_path3.join)((0, import_node_os2.homedir)(), ".codex"), "ideal-buzz");
-    codex = { ...codexAt(command === "setup" ? codexPath : parentCodex()), notify: notifier(home, '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">\n  <rect x="7.75" y="5.75" width="8.5" height="15" rx="4.25"/>\n  <path d="M7.75 10A3.7 3.7 0 1 0 7.75 16M16.25 10A3.7 3.7 0 1 1 16.25 16"/>\n  <circle cx="10.4" cy="10" r="1" fill="#000" stroke="none"/>\n  <circle cx="13.6" cy="10" r="1" fill="#000" stroke="none"/>\n  <path d="M7.75 13.75h8.5M8 17.25h8M10 6l-1.5-2.75M14 6l1.5-2.75"/>\n</svg>\n') };
+    codex = { ...codexAt(parentCodex()), notify: notifier(home, '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">\n  <rect x="7.75" y="5.75" width="8.5" height="15" rx="4.25"/>\n  <path d="M7.75 10A3.7 3.7 0 1 0 7.75 16M16.25 10A3.7 3.7 0 1 1 16.25 16"/>\n  <circle cx="10.4" cy="10" r="1" fill="#000" stroke="none"/>\n  <circle cx="13.6" cy="10" r="1" fill="#000" stroke="none"/>\n  <path d="M7.75 13.75h8.5M8 17.25h8M10 6l-1.5-2.75M14 6l1.5-2.75"/>\n</svg>\n') };
     bridge = new Bridge(home, codex);
     server = new McpServer({ name: "ideal-buzz", version: version2, icons: icons() }, { instructions: INSTRUCTIONS });
     inThread = (run2) => async (input2, { _meta }) => {
@@ -45458,7 +45454,7 @@ var init_server3 = __esm({
       return "Sent. An answer arrives here on its own, so do not wait or poll for it.";
     }));
     if (command === "setup")
-      setup(setupArgs).then(() => process.exit(0), (error62) => {
+      bridge.change({ server: invite, name }).then(() => process.exit(0), (error62) => {
         console.error(error62.message);
         process.exit(1);
       });

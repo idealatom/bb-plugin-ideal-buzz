@@ -21,9 +21,9 @@ const icons = () => ([["light", "#000"], ["dark", "#fff"]] as const).map(([theme
   src: `data:image/svg+xml;base64,${Buffer.from(ICON_SVG.replaceAll("#000", color)).toString("base64")}`,
 }));
 
-const [command, codexPath, ...setupArgs] = process.argv.slice(2);
+const [command, invite, name] = process.argv.slice(2);
 const home = join(process.env.CODEX_HOME || join(homedir(), ".codex"), "ideal-buzz");
-const codex = { ...codexAt(command === "setup" ? codexPath! : parentCodex()), notify: notifier(home, ICON_SVG) };
+const codex = { ...codexAt(parentCodex()), notify: notifier(home, ICON_SVG) };
 const bridge = new Bridge(home, codex);
 const server = new McpServer({ name: "ideal-buzz", version, icons: icons() }, { instructions: INSTRUCTIONS });
 
@@ -131,15 +131,9 @@ server.registerTool("buzz_send", {
   return "Sent. An answer arrives here on its own, so do not wait or poll for it.";
 }));
 
-/** `server.cjs setup <codex> <invite link> <own name>` */
-async function setup([invite, name]: string[]): Promise<void> {
-  await bridge.change({ server: invite, name });
-  // The app starts a new plugin when something opens it. The user also sees that it worked.
-  codex.showPage("/");
-}
-
+// `server.cjs setup <invite link> <own name>`
 if (command === "setup")
-  setup(setupArgs).then(() => process.exit(0), (error: Error) => {
+  bridge.change({ server: invite, name }).then(() => process.exit(0), (error: Error) => {
     console.error(error.message);
     process.exit(1);
   });

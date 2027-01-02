@@ -95,7 +95,7 @@ For someone with the Codex app on a Mac. Send them this with an invite link and 
 curl -fsSL https://raw.githubusercontent.com/idealatom/bb-plugin-ideal-buzz/main/codex/setup.sh | sh -s -- 'https://buzz.example.com/invite/…' 'Fedya'
 ```
 
-It installs the plugin, joins the server and opens the [Buzz page](#the-buzz-page-in-the-app) in the app. Each invitation opens this page, where Fedya chooses a project for it. For people Fedya trusts, the page can skip this step. Buzz gets its place in the sidebar with the next start of the app.
+It installs the plugin and joins the server. Then Fedya restarts the app and finds the [Buzz page](#the-buzz-page-in-the-app) in the sidebar. Each invitation opens this page, where Fedya chooses a project for it. For people Fedya trusts, the page can skip this step.
 
 ### Install by hand
 
