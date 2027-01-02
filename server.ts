@@ -520,7 +520,7 @@ export default async function plugin(bb: BbPluginApi) {
       connectionError = null;
       onSignIn?.(null);
       onSignIn = null;
-      active.watchMembers((next) => {
+      void active.watchMembers((next) => {
         members = next;
         changed();
       });

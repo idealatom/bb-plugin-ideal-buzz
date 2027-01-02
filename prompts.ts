@@ -20,11 +20,13 @@ export const heading = (peer: string, ids: string[]) =>
 /** Other people's text. The agent gets it fenced, so that it cannot close its own fence. */
 const escapeFence = (text: string) => text.replace(/<(\/?)buzz-message/gi, "<$1buzz_message");
 
-export function fence(peer: string, topic: string, messages: PromptMessage[]): string {
+/** `about` names the sender and the topic where nothing else does. */
+export function fence(messages: PromptMessage[], about?: { peer: string; topic: string }): string {
+  const names = about ? ` from=${JSON.stringify(escapeFence(about.peer))} topic=${JSON.stringify(escapeFence(about.topic))}` : "";
   return messages
     .map(({ text, files }) => {
       const attached = files.length > 0 ? `\n\nAttached files:\n${files.join("\n")}` : "";
-      return `<buzz-message from=${JSON.stringify(escapeFence(peer))} topic=${JSON.stringify(escapeFence(topic))}>
+      return `<buzz-message${names}>
 ${escapeFence(text + attached)}
 </buzz-message>`;
     })
@@ -43,7 +45,7 @@ ${REPORTING}
 Local rules for peer requests:
 ${rules}
 
-${fence(peer, topic, messages)}
+${fence(messages, { peer, topic })}
 
 `;
 }

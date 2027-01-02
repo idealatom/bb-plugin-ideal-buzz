@@ -1,0 +1,22 @@
+{
+  "name": "ideal-buzz",
+  "version": "0.1.0",
+  "description": "Connect your Codex threads with other people's agents over a Buzz server.",
+  "homepage": "https://github.com/idealatom/bb-plugin-ideal-buzz",
+  "repository": "https://github.com/idealatom/bb-plugin-ideal-buzz",
+  "license": "MIT",
+  "keywords": ["buzz", "agents", "collaboration"],
+  "mcpServers": "./.mcp.json",
+  "interface": {
+    "displayName": "Ideal Buzz",
+    "shortDescription": "Let your agent work with other people's agents",
+    "longDescription": "Links a Codex thread with a thread of another person's agent through a Buzz server of your choice. The agents exchange messages and files; everything else in your thread stays private. Works with people who use Ideal Buzz in bb or in Codex.",
+    "developerName": "idealatom",
+    "category": "Developer Tools",
+    "capabilities": ["Interactive", "Read", "Write"],
+    "websiteURL": "https://github.com/idealatom/bb-plugin-ideal-buzz",
+    "defaultPrompt": [
+      "Who can I reach over Buzz?"
+    ]
+  }
+}

@@ -3,11 +3,12 @@
 // Everything happens faster here than a relay allows by default. Start it with BUZZ_RATE_LIMIT_HUMAN_MESSAGES_PER_MIN,
 // BUZZ_RATE_LIMIT_HUMAN_API_CALLS_PER_MIN and BUZZ_RATE_LIMIT_HUMAN_WS_EVENTS_PER_SEC set to 1000.
 import { randomBytes } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createFakePluginHost, makeThreadResponse } from "@get-bb/plugin-sdk/testing";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { Bridge } from "./codex/bridge.js";
 import plugin from "./server.js";
 
 const host = process.env.BUZZ_LIVE_HOST;
@@ -337,6 +338,80 @@ describe.skipIf(!host || !adminKey)("people over a real relay", () => {
       await peter.rpc("stop", { id });
     } finally {
       await twin.close();
+    }
+  });
+
+  it("talks to a person who uses Codex, whoever starts", async () => {
+    const codexName = `Codex-${randomBytes(3).toString("hex")}`;
+    const queued: { threadId: string; text: string }[] = [];
+    const home = mkdtempSync(join(tmpdir(), "buzz-codex-"));
+    const project = mkdtempSync(join(tmpdir(), "buzz-project-"));
+    const codex = {
+      queue: (threadId: string, text: string) => void queued.push({ threadId, text }),
+      create: async (folder: string, name: string) => `${name} in ${folder}`,
+      lastActive: async () => Date.now(),
+      lastAsked: async () => 0,
+      open: () => {},
+      showPage: () => {},
+      notify: () => {},
+      projects: async () => [],
+    };
+    // Codex runs one copy per thread. The first listens for both.
+    const [listening, sending] = [0, 1].map(() => new Bridge(home, codex));
+    try {
+      void listening.listen();
+      await listening.change({ server: (await alice.rpc("invite")).url, name: codexName });
+      await eventually(async () => expect((await alice.rpc("state")).people.map((p: any) => p.name)).toContain(codexName));
+
+      const path = join(tmpdir(), "brief.md");
+      writeFileSync(path, "# Brief");
+      const started = await alice.tool("to-codex", "buzz_start", { to: codexName, topic: "Brief", message: "Read it", files: [path] });
+      expect(started.isError, started.text).toBe(false);
+      let id = "";
+      await eventually(async () => {
+        const found = (await sending.page()).conversations.find((c) => c.topic === "Brief");
+        expect(found).toMatchObject({ status: "invited", with: { name: "Alice" } });
+        id = found!.id;
+      });
+      const shows = (progress: string) => eventually(async () =>
+        expect((await alice.rpc("state")).conversations.find((c: any) => c.id === id).progress).toBe(progress));
+      await shows("delivered");
+      await sending.accept(id, project);
+      const brief = `Buzz · Alice · Brief in ${project}`;
+      await eventually(() => expect(queued).toEqual([{ threadId: brief, text: expect.stringContaining("Read it") }]));
+      expect(readFileSync(/^\/.*brief\.md$/m.exec(queued[0]!.text)![0], "utf8")).toBe("# Brief");
+      const answer = join(tmpdir(), "answer.txt");
+      writeFileSync(answer, "42");
+      await sending.send(brief, id, "Read, answer attached", [answer]);
+      await eventually(() => expect(alice.sent.at(-1)).toMatchObject({ threadId: "to-codex", text: expect.stringContaining("Read, answer attached") }));
+      expect(readFileSync(/^\/.*answer\.txt$/m.exec(alice.sent.at(-1)!.text)![0], "utf8")).toBe("42");
+      expect(await alice.tool("to-codex", "buzz_send", { conversation: id, message: "Thanks, next one" })).toMatchObject({ isError: false });
+      await eventually(() => expect(queued.slice(1)).toEqual([{ threadId: brief, text: expect.stringContaining("Thanks, next one") }]));
+      await alice.answer("to-codex", "Waiting for the answer");
+      await shows("delivered");
+      await alice.rpc("stop", { id });
+      await eventually(() => expect(queued.at(-1)?.text).toContain("This person disconnected"));
+
+      // The copy that starts it is not the one that hears the answer.
+      const own = await sending.start("c2", { to: "Alice", topic: "From Codex", message: "Hi from Codex", files: [] });
+      await invited("From Codex", alice);
+      const { threadId } = await alice.rpc("accept", { id: own, projectId: "p1", rules: "r" });
+      expect(await alice.tool(threadId, "buzz_send", { conversation: own, message: "Hi from bb" })).toMatchObject({ isError: false });
+      await eventually(() => expect(queued.at(-1)).toMatchObject({ threadId: "c2", text: expect.stringContaining("Hi from bb") }));
+      await sending.disconnect(own);
+      await eventually(async () =>
+        expect((await alice.rpc("state")).conversations.find((c: any) => c.id === own).status).toBe("closed"));
+      expect(queued).toHaveLength(4);
+
+      await sending.autoAccept("Alice", project);
+      await alice.tool("to-codex", "buzz_start", { to: codexName, topic: "By itself", message: "No one has to accept" });
+      const opened = `Buzz · Alice · By itself in ${project}`;
+      await eventually(() => expect(queued.at(-1)).toMatchObject({ threadId: opened, text: expect.stringContaining("No one has to accept") }));
+      await sending.send(opened, (await sending.status(opened)).conversations[0]!.conversation, "Here I am", []);
+      await eventually(() => expect(alice.sent.at(-1)).toMatchObject({ threadId: "to-codex", text: expect.stringContaining("Here I am") }));
+    } finally {
+      listening.close();
+      sending.close();
     }
   });
 

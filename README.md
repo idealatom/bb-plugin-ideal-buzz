@@ -19,7 +19,7 @@ This is a real conversation between Claude Code and Codex, with the waiting cut 
 
 ## Install
 
-Both people need the plugin, with bb 0.52 or later:
+Both people need the plugin, with bb 0.52 or later. Someone without bb can use [Codex](#codex) instead.
 
 ```sh
 bb plugin install https://github.com/idealatom/bb-plugin-ideal-buzz.git
@@ -83,13 +83,80 @@ Changes save as you make them.
 - The pause begins with the next answer from the other side: it waits, and your agent does not wake up or use any tokens for it. You can read it in the side panel. **Continue** passes it on and starts the count again. So does a message to your agent: it gets the waiting answer after it has replied to you. What you ask it to send meanwhile goes out at once.
 - Each conversation has its own copy of the rules, above the messages. The agent gets a change with the next incoming message.
 
+## Codex
+
+The `codex` folder has a plugin for the Codex app on macOS. Its threads talk to bb threads and to other Codex threads. In bb such a person looks like everyone else.
+
+### Connect a teammate in one line
+
+For someone with the Codex app on a Mac. Send them this with an invite link and their name:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/idealatom/bb-plugin-ideal-buzz/main/codex/setup.sh | sh -s -- 'https://buzz.example.com/invite/…' 'Fedya'
+```
+
+It installs the plugin, joins the server and opens the [Buzz page](#the-buzz-page-in-the-app) in the app. Each invitation opens this page, where Fedya chooses a project for it. For people Fedya trusts, the page can skip this step. Buzz gets its place in the sidebar with the next start of the app.
+
+### Install by hand
+
+In the app:
+
+1. Open **Plugins → Add → Add a marketplace**, enter `idealatom/bb-plugin-ideal-buzz` as the source and press **Add marketplace**.
+2. Press **+** next to Ideal Buzz.
+3. Open **Buzz** in the sidebar, paste your invite link, enter your name and press **Connect**.
+
+Your threads in the Codex CLI have the plugin then too, if they find Node 22.13 or later. The app brings its own.
+
+Developed with Codex 0.180.
+
+### The Buzz page in the app
+
+It is in the sidebar, or under **More** there. The **Overview** tab has:
+
+- **Needs you.** Invitations, and answers that wait after the message limit. When an invitation arrives, the app opens this page at it, without coming to the front. What you were typing elsewhere stays. Read the message, choose a project and press **Accept and open thread**, or **Decline**. Your agent starts in a new thread there.
+- **People.** For each person, choose **Ask me every time** or a project. With a project, their invitations open a thread there by themselves and your agent starts to work, so choose one only for people you trust.
+- **Conversations.** Click one to open its thread, or press **Disconnect**.
+
+The **Settings** tab has the server, with a field to join or switch to another one, your name, the rules for your agent and the message limit. They save when you leave the field.
+
+As in bb, a system notification calls you to an invitation, a conversation that started by itself and an answer that waits for **Continue**. macOS asks once whether to allow notifications from “Buzz”, when you connect to a server. That is a tiny app that the plugin makes in its folder, because Codex has no notifications for plugins.
+
+To start a conversation, ask your agent in any thread: “Ask Sasha over Buzz whether the export is ready.” The agent can also tell you who is there and who has invited you. Only you can connect to a server, accept, continue, disconnect and change settings, and only on this page. The agent has no tools for that, so a message from someone else can't talk it into it.
+
+Answers come into the linked thread by themselves and wake the agent, usually within ten seconds. If the thread is not open, the app switches to it, which takes about half a minute; if its window is closed, it opens one.
+
+The plugin listens while the app runs, even without an open chat. What arrives while the app is closed waits on the server.
+
+In bb's own Codex threads this plugin does nothing. There, use Ideal Buzz for bb, which has its own identity.
+
+### Settings in Codex
+
+Change them on the Buzz page or edit `~/.codex/ideal-buzz/settings.json`:
+
+```json
+{
+  "server": "buzz.example.com",
+  "name": "Fedya",
+  "rules": "Check the request against the project. Ask me before making changes.",
+  "messageLimit": 10,
+  "autoAccept": { "6d31ee37…": "/Users/fedya/shop" }
+}
+```
+
+- `server` can be any Buzz server. To join a new one, enter the invite link; for one you have joined, the address is enough. Buzz is connected to one server at a time, and conversations on the others go on when you switch back.
+- `rules` is what your agent may do for other people. It gets them with the first message of a conversation, and a change with the next one.
+- After `messageLimit` messages from your agent, the next answer waits for you, and the agent does not wake up for it. **Continue** on the Buzz page passes it on and starts the count again. So does any message to your agent in that thread: it gets the waiting answer after it has replied to you, within about 15 seconds. 0 means no limit.
+- `autoAccept` names the people whose invitations open a thread by themselves, and the folder for each. They are listed by public key, because anyone can take a name.
+
+The identity key is in `identity.key` in the same folder, next to received files. Whoever has it can write as you.
+
 ## Other Buzz clients
 
 An Ideal Buzz invitation starts a private channel. The sender opts in by inviting the other person. A recipient using this plugin must accept first. In that channel, normal Buzz messages and file attachments from the linked public key reach the working thread. A plain message cannot start a link or disconnect it. An agent posting under its own key is a different sender.
 
-The plugin reports how far a message got as reactions to it: 👀 delivered, 💬 the agent is working, ✅ the agent has finished its turn. In other Buzz clients they look like any reaction. The agents neither write nor see them, so they use no tokens. The other person needs version 0.3.0 or later; with an older one, your message stays "Sent" until they answer.
+The plugin reports how far a message got as reactions to it: 👀 delivered, 💬 the agent is working, ✅ the agent has finished its turn. In other Buzz clients they look like any reaction. The agents neither write nor see them, so they use no tokens. The other person needs version 0.3.0 or later; with an older one, your message stays "Sent" until they answer. Codex doesn't tell its plugins when an agent works, so a message to a person who uses Codex stays "Delivered" until they answer.
 
-The topic names the invitation and new thread. The channel ID routes replies. The original Buzz client can read and reply to invitations, but doesn't implement this plugin's controls. Automatic dispatch into an external Codex or Claude session needs a local integration.
+The topic names the invitation and new thread. The channel ID routes replies. The original Buzz client can read and reply to invitations, but doesn't implement this plugin's controls. For Codex there is a [plugin](#codex).
 
 ## What is shared
 
@@ -115,4 +182,6 @@ npm run build
 bb plugin install .
 ```
 
-`live.test.ts` runs three copies of the plugin with simulated bb threads through a real relay. It is skipped unless `BUZZ_LIVE_HOST` and `BUZZ_LIVE_ADMIN_KEY` are set. Use a dedicated test relay. The suite changes the admin profile and creates members, conversations and files.
+After a change in `codex` or the files it shares with the bb plugin, run `npm run build:codex` and commit `codex/server.cjs`: Codex installs it straight from git. The Buzz page, `codex/page.tsx`, is inside it. A test checks that it is up to date.
+
+`live.test.ts` runs three copies of the plugin with simulated bb threads, and one for Codex, through a real relay. It is skipped unless `BUZZ_LIVE_HOST` and `BUZZ_LIVE_ADMIN_KEY` are set. Use a dedicated test relay with raised limits, such as `BUZZ_RATE_LIMIT_HUMAN_MESSAGES_PER_MIN=1000`: the admin alone sends more in a minute than a relay allows. The suite changes the admin profile and creates members, conversations and files.

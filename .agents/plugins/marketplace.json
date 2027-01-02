@@ -1,0 +1,20 @@
+{
+  "name": "ideal-buzz",
+  "interface": {
+    "displayName": "Ideal Buzz"
+  },
+  "plugins": [
+    {
+      "name": "ideal-buzz",
+      "source": {
+        "source": "local",
+        "path": "./codex"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Developer Tools"
+    }
+  ]
+}
