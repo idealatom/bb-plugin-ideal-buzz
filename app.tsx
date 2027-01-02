@@ -32,6 +32,7 @@ import {
   rpcContract, type BuzzState, type Conversation, type Member, type Message, type Person, type SharedFile, type Terms, type ThreadMessage,
 } from "./contract";
 import { HEADING, REF_LENGTH, stopLabel } from "./prompts";
+import { QUIET, statusOf, type Status } from "./status";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger,
@@ -192,22 +193,6 @@ function MyPicture({ state }: { state: BuzzState }) {
       )}
     </div>
   );
-}
-
-type Status = { text: string; color: string; needsMe?: true };
-const QUIET = "var(--muted-foreground)";
-function statusOf(c: Conversation, state: BuzzState): Status {
-  if (c.status === "closed") return { text: "Disconnected", color: QUIET };
-  if (c.host !== state.host) return { text: `Waits on ${c.host}`, color: QUIET };
-  if (c.status === "invited") return { text: "Answer the invitation", color: "var(--attention)", needsMe: true };
-  if (c.status === "paused") return { text: "Waiting for you", color: "var(--attention)", needsMe: true };
-  if (c.progress === "mine") return { text: "My agent is working", color: "oklch(70% .15 250)" };
-  const theirs = "oklch(70% .15 300)";
-  if (c.progress === "theirs") return { text: `${c.peer.name}'s agent is working`, color: theirs };
-  if (c.progress === "delivered") return { text: `Delivered to ${c.peer.name}`, color: theirs };
-  if (c.progress === "sent") return { text: `Sent to ${c.peer.name}`, color: theirs };
-  if (state.connection !== "online") return { text: "No connection", color: QUIET };
-  return { text: "Connected", color: "var(--success)" };
 }
 
 /** bb's own tooltip, the theme colors it. The system's one, from `title`, does not show up in the app. */

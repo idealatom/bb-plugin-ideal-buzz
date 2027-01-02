@@ -44086,7 +44086,7 @@ function parseReport(event) {
   const step = REACTIONS.indexOf(event.content);
   return event.kind === KIND.reaction && message2 && step > 0 ? { message: message2, author: event.pubkey, step } : null;
 }
-var import_node_crypto, KIND, STEP, REACTIONS, TIMEOUT_MS, SILENCE_MS, now, sha2562, tag, BuzzClient;
+var import_node_crypto, KIND, STEP, REACTIONS, TIMEOUT_MS, SILENCE_MS, HEARTBEAT_MS, now, sha2562, tag, BuzzClient;
 var init_buzz = __esm({
   "buzz.ts"() {
     "use strict";
@@ -44100,6 +44100,7 @@ var init_buzz = __esm({
       addMember: 9e3,
       createChannel: 9007,
       members: 13534,
+      presence: 20001,
       auth: 22242,
       blossom: 24242,
       http: 27235,
@@ -44109,6 +44110,7 @@ var init_buzz = __esm({
     REACTIONS = ["", "\u{1F440}", "\u{1F4AC}", "\u2705"];
     TIMEOUT_MS = 15e3;
     SILENCE_MS = 75e3;
+    HEARTBEAT_MS = 3e4;
     now = () => Math.floor(Date.now() / 1e3);
     sha2562 = (data) => (0, import_node_crypto.createHash)("sha256").update(data).digest("hex");
     tag = (event, name2) => event.tags.find((t) => t[0] === name2)?.[1];
@@ -44121,6 +44123,9 @@ var init_buzz = __esm({
       #acks = /* @__PURE__ */ new Map();
       #subs = /* @__PURE__ */ new Map();
       #messageSubs = 0;
+      #onPresence;
+      #heartbeat;
+      #lastHeartbeat;
       constructor(host, secretKeyHex) {
         this.#host = host;
         this.#key = Uint8Array.from(Buffer.from(secretKeyHex, "hex"));
@@ -44147,6 +44152,7 @@ var init_buzz = __esm({
           ws.on("error", (error62) => lastError = error62 instanceof AggregateError ? error62.errors[0].message : error62.message);
           ws.on("close", () => {
             clearTimeout(silence);
+            this.#stopPresence();
             for (const { timer } of this.#subs.values()) clearTimeout(timer);
             signal.removeEventListener("abort", abort);
             for (const ack of this.#acks.values()) ack(null, lastError);
@@ -44162,9 +44168,12 @@ var init_buzz = __esm({
             if (type === "AUTH") {
               const auth = this.#sign(KIND.auth, [["relay", url2], ["challenge", a]]);
               this.#send("AUTH", auth).then(() => resolve(), reject);
+            } else if (type === "OK" && this.#lastHeartbeat && a === this.#lastHeartbeat) {
+              if (!b && !String(c).startsWith("duplicate:")) this.sharePresence(false);
             } else if (type === "OK") this.#acks.get(a)?.(b, c);
             else if (type === "EVENT") this.#receive(a, b);
             else if (type === "EOSE") this.#endOfBacklog(a);
+            else if (type === "CLOSED" && a === "presence") this.#stopPresence();
             else if (type === "CLOSED" && this.#subs.has(a)) {
               lastError = b;
               ws.terminate();
@@ -44181,9 +44190,18 @@ var init_buzz = __esm({
         return { closed };
       }
       close() {
+        this.#stopPresence();
         this.#ws?.terminate();
       }
       #receive(sub, event) {
+        if (sub === "presence") {
+          if (!this.#onPresence || event?.kind !== KIND.presence || event.content !== "online") return;
+          if (event.pubkey === this.pubkey || !Number.isSafeInteger(event.created_at) || !verifyEvent(event)) return;
+          if (event.tags.length !== 1 || tag(event, "relay") !== `wss://${this.#host}`) return;
+          this.#onPresence(event.pubkey, event.created_at * 1e3);
+          return;
+        }
+        if (!event || event.kind === KIND.presence) return;
         const entry = this.#subs.get(sub);
         if (!entry || !verifyEvent(event)) return;
         this.#acks.get(event.id)?.(true, "");
@@ -44230,6 +44248,43 @@ var init_buzz = __esm({
           this.#subs.set(id, { backlog: [], on, loaded, timer });
           this.#ws.send(JSON.stringify(["REQ", id, ...filters]));
         });
+      }
+      // Presence is optional and ephemeral. Neither REQ nor EVENT may arm the normal
+      // reconnect timeouts: some relays never send EOSE or OK for these.
+      #sendPresence(frame) {
+        try {
+          this.#ws.send(JSON.stringify(frame), (error62) => {
+            if (error62) this.#stopPresence();
+          });
+        } catch {
+          this.#stopPresence();
+        }
+      }
+      watchPresence(on) {
+        if (this.#onPresence || this.#ws?.readyState !== wrapper_default.OPEN) return;
+        this.#onPresence = on;
+        this.#sendPresence(["REQ", "presence", { kinds: [KIND.presence], limit: 0 }]);
+      }
+      sharePresence(enabled) {
+        if (!enabled) {
+          clearInterval(this.#heartbeat);
+          this.#heartbeat = void 0;
+          this.#lastHeartbeat = void 0;
+          return;
+        }
+        if (!this.#onPresence || this.#heartbeat) return;
+        const beat = () => {
+          if (this.#ws?.readyState !== wrapper_default.OPEN) return;
+          const event = this.#sign(KIND.presence, [["relay", `wss://${this.#host}`]], "online");
+          this.#lastHeartbeat = event.id;
+          this.#sendPresence(["EVENT", event]);
+        };
+        this.#heartbeat = setInterval(beat, HEARTBEAT_MS);
+        beat();
+      }
+      #stopPresence() {
+        this.#onPresence = void 0;
+        this.sharePresence(false);
       }
       watchMembers(on) {
         return this.#subscribe("members", [{ kinds: [KIND.members] }], (events) => {

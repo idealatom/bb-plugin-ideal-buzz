@@ -10,6 +10,7 @@ const KIND = {
   addMember: 9000,
   createChannel: 9007,
   members: 13534,
+  presence: 20001,
   auth: 22242,
   blossom: 24242,
   http: 27235,
@@ -42,6 +43,7 @@ export type Report = { message: string; author: string; step: number };
 const TIMEOUT_MS = 15_000;
 /** The relay pings every 30 s; silence for longer means a dead link, e.g. after sleep. */
 const SILENCE_MS = 75_000;
+const HEARTBEAT_MS = 30_000;
 
 const now = () => Math.floor(Date.now() / 1000);
 const sha256 = (data: Uint8Array | string) => createHash("sha256").update(data).digest("hex");
@@ -107,6 +109,9 @@ export class BuzzClient {
   #acks = new Map<string, (ok: boolean | null, detail: string) => void>();
   #subs = new Map<string, { backlog: NostrEvent[] | null; on: (events: NostrEvent[]) => void | Promise<void>; loaded: (done: void | Promise<void>) => void; timer: NodeJS.Timeout }>();
   #messageSubs = 0;
+  #onPresence?: (pubkey: string, sentAt: number) => void;
+  #heartbeat?: NodeJS.Timeout;
+  #lastHeartbeat?: string;
 
   constructor(host: string, secretKeyHex: string) {
     this.#host = host;
@@ -138,6 +143,7 @@ export class BuzzClient {
       ws.on("error", (error) => (lastError = error instanceof AggregateError ? error.errors[0].message : error.message));
       ws.on("close", () => {
         clearTimeout(silence);
+        this.#stopPresence();
         for (const { timer } of this.#subs.values()) clearTimeout(timer);
         signal.removeEventListener("abort", abort);
         for (const ack of this.#acks.values()) ack(null, lastError);
@@ -153,9 +159,12 @@ export class BuzzClient {
         if (type === "AUTH") {
           const auth = this.#sign(KIND.auth, [["relay", url], ["challenge", a]]);
           this.#send("AUTH", auth).then(() => resolve(), reject);
+        } else if (type === "OK" && this.#lastHeartbeat && a === this.#lastHeartbeat) {
+          if (!b && !String(c).startsWith("duplicate:")) this.sharePresence(false);
         } else if (type === "OK") this.#acks.get(a)?.(b, c);
         else if (type === "EVENT") this.#receive(a, b);
         else if (type === "EOSE") this.#endOfBacklog(a);
+        else if (type === "CLOSED" && a === "presence") this.#stopPresence();
         else if (type === "CLOSED" && this.#subs.has(a)) {
           // Without a subscription messages would go missing unnoticed; reconnecting repeats them.
           lastError = b;
@@ -174,10 +183,20 @@ export class BuzzClient {
   }
 
   close(): void {
+    this.#stopPresence();
     this.#ws?.terminate();
   }
 
   #receive(sub: string, event: NostrEvent): void {
+    if (sub === "presence") {
+      if (!this.#onPresence || event?.kind !== KIND.presence || event.content !== "online") return;
+      if (event.pubkey === this.pubkey || !Number.isSafeInteger(event.created_at) || !verifyEvent(event)) return;
+      if (event.tags.length !== 1 || tag(event, "relay") !== `wss://${this.#host}`) return;
+      this.#onPresence(event.pubkey, event.created_at * 1000);
+      return;
+    }
+    // Never let a heartbeat enter a backlog, invitation or thread, even if misrouted.
+    if (!event || event.kind === KIND.presence) return;
     const entry = this.#subs.get(sub);
     if (!entry || !verifyEvent(event)) return;
     // Our own message coming back proves that the relay has it, even if its answer got lost.
@@ -229,6 +248,48 @@ export class BuzzClient {
       this.#subs.set(id, { backlog: [], on, loaded, timer });
       this.#ws!.send(JSON.stringify(["REQ", id, ...filters]));
     });
+  }
+
+  // Presence is optional and ephemeral. Neither REQ nor EVENT may arm the normal
+  // reconnect timeouts: some relays never send EOSE or OK for these.
+  #sendPresence(frame: unknown[]): void {
+    try {
+      this.#ws!.send(JSON.stringify(frame), (error) => {
+        if (error) this.#stopPresence();
+      });
+    } catch {
+      this.#stopPresence();
+    }
+  }
+
+  watchPresence(on: (pubkey: string, sentAt: number) => void): void {
+    if (this.#onPresence || this.#ws?.readyState !== WebSocket.OPEN) return;
+    this.#onPresence = on;
+    this.#sendPresence(["REQ", "presence", { kinds: [KIND.presence], limit: 0 }]);
+  }
+
+  sharePresence(enabled: boolean): void {
+    if (!enabled) {
+      clearInterval(this.#heartbeat);
+      this.#heartbeat = undefined;
+      this.#lastHeartbeat = undefined;
+      return;
+    }
+    if (!this.#onPresence || this.#heartbeat) return;
+    const beat = () => {
+      if (this.#ws?.readyState !== WebSocket.OPEN) return;
+      // The same identity can join multiple relays. Bind the destination into the signature.
+      const event = this.#sign(KIND.presence, [["relay", `wss://${this.#host}`]], "online");
+      this.#lastHeartbeat = event.id;
+      this.#sendPresence(["EVENT", event]);
+    };
+    this.#heartbeat = setInterval(beat, HEARTBEAT_MS);
+    beat();
+  }
+
+  #stopPresence(): void {
+    this.#onPresence = undefined;
+    this.sharePresence(false);
   }
 
   watchMembers(on: (members: Member[]) => void): Promise<void> {

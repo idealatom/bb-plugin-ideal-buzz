@@ -6,6 +6,7 @@ import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { BuzzClient, STEP, parseInvite, parsePicture, type Incoming, type Member, type Profile, type RemoteFile, type Report } from "./buzz.js";
 import { rpcContract, terms, type Conversation, type DefaultTerms } from "./contract.js";
+import { RecentPeers } from "./presence.js";
 import { DEFAULT_RULES, REPORTING, conversationPrompt, heading, stopLabel, stopText, type PromptMessage } from "./prompts.js";
 import { Store, shared, type ConversationRow, type MessageRow, type StoredFile } from "./store.js";
 
@@ -31,6 +32,12 @@ export default async function plugin(bb: BbPluginApi) {
       type: "boolean",
       label: "Show messages in the thread",
       description: "The first lines of each Buzz message, between your agent's replies. The side panel has all of them either way.",
+      default: true,
+    },
+    sharePresence: {
+      type: "boolean",
+      label: "Share client activity",
+      description: "Every 30 seconds, let the active server and other members see that this client is connected. This also works outside private conversations.",
       default: true,
     },
     rules: {
@@ -65,6 +72,8 @@ export default async function plugin(bb: BbPluginApi) {
   let servers = (await bb.storage.kv.get<string[]>("servers")) ?? (host ? [host] : []);
   if (host) store.adoptConversations(host);
   let members: Member[] = [];
+  let sharePresence = saved.sharePresence;
+  let recent: RecentPeers | null = null;
   let client: BuzzClient | null = null;
   let connection: "offline" | "connecting" | "online" = "offline";
   let connectionError: string | null = null;
@@ -131,7 +140,9 @@ export default async function plugin(bb: BbPluginApi) {
     changed();
   }
   settings.onChange((next, previous) => {
+    sharePresence = next.sharePresence;
     if (next.secretKey !== previous.secretKey) reconnect();
+    else if (sharePresence !== previous.sharePresence && connection === "online") client?.sharePresence(sharePresence);
     store.defaults = defaultTerms(next);
     changed();
   });
@@ -518,15 +529,23 @@ export default async function plugin(bb: BbPluginApi) {
       if (!mine) {
         if (known) await saveProfile(known);
       } else if (known?.name !== mine.name || known.picture !== mine.picture) await active.publishProfile(mine);
-      if (!current()) throw switched;
+      if (!current() || signal.aborted) throw switched;
       connection = "online";
       connectionError = null;
       onSignIn?.(null);
       onSignIn = null;
+      const peers = new RecentPeers(() => bb.rpc.experimental_invalidate(["presence"]));
+      recent = peers;
       void active.watchMembers((next) => {
+        if (!current() || recent !== peers) return;
         members = next;
+        peers.setMembers(next);
         changed();
       });
+      active.watchPresence((pubkey, sentAt) => {
+        if (current() && recent === peers) peers.heard(pubkey, sentAt);
+      });
+      active.sharePresence(sharePresence);
       watched = new Set();
       const history = Promise.race([closed, catchUp(to).catch(fail).then(() =>
         // The relay knows which conversations exist there; ones from another relay would be refused.
@@ -541,6 +560,8 @@ export default async function plugin(bb: BbPluginApi) {
       changed();
       return await closed;
     } finally {
+      recent?.close();
+      recent = null;
       active.close();
     }
   }
@@ -728,6 +749,7 @@ export default async function plugin(bb: BbPluginApi) {
         servers,
         host,
         connection,
+        recentPeers: connection === "online" ? recent?.keys() ?? [] : [],
         error: host && connectionError,
         me: { pubkey: me, name },
         canInvite: role === "owner" || role === "admin",
