@@ -841,12 +841,33 @@ it("receives a disconnect without stopping or archiving the working thread", asy
   expect(c.harness.inspection.sdk.callsTo("threads.archive")).toHaveLength(0);
 });
 
+it("distinguishes a disconnect from the same words sent as a message in every view", async () => {
+  const c = await conversation();
+  await c.accept();
+  const text = "Disconnected by the user.";
+  relay.deliver([incoming("peter", "say", text)]);
+  await vi.waitFor(async () => expect((await c.state()).last).toEqual({ mine: false, type: "say", text }));
+  relay.deliver([incoming("peter", "stop", text)]);
+  await vi.waitFor(async () => expect((await c.state()).last).toEqual({ mine: false, type: "stop", text }));
+  const pair = [{ type: "say", text }, { type: "stop", text }];
+  const transcript = await c.call("messages", { id: "c1" }) as { messages: Message[] };
+  expect(transcript.messages.slice(-2)).toMatchObject(pair);
+  expect((await c.threadMessages() as Message[]).slice(-2)).toMatchObject(pair);
+});
+
+it("preserves declines as a distinct kind of stop in the conversation preview", async () => {
+  const c = await conversation();
+  await c.stop();
+  expect((await c.state()).last).toEqual({ mine: true, type: "stop", text: "Declined." });
+});
+
 it("Stop closes only Buzz, even when the user continues working", async () => {
   const c = await conversation();
   await c.accept();
   await c.stop();
   await c.idle("Private work continues");
   expect(relay.posted).toMatchObject([{ type: "stop" }]);
+  expect((await c.state()).last).toEqual({ mine: true, type: "stop", text: "Disconnected by the user." });
   expect(c.harness.inspection.sdk.callsTo("threads.stop")).toHaveLength(0);
   expect(c.harness.inspection.sdk.callsTo("threads.archive")).toHaveLength(0);
 });

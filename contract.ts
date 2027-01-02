@@ -22,6 +22,14 @@ export type DefaultTerms = Pick<Terms, "rules" | "messageLimit">;
 const member = person.extend(terms.shape);
 export type Member = z.infer<typeof member>;
 
+/** A declined invitation is a stop with this text on the wire. */
+export const DECLINED = "Declined.";
+const preview = z.object({
+  mine: z.boolean(),
+  type: z.enum(["start", "say", "stop"]),
+  text: z.string(),
+});
+
 const conversation = z.object({
   id: z.string(),
   /** The server it runs on. It goes on only while that one is active. */
@@ -42,7 +50,7 @@ const conversation = z.object({
   progress: z.enum(["mine", "theirs", "sent", "delivered"]).nullable(),
   messageCount: z.number(),
   /** The latest message, shortened. */
-  last: z.object({ mine: z.boolean(), text: z.string() }).nullable(),
+  last: preview.nullable(),
   updatedAt: z.number(),
 });
 export type Conversation = z.infer<typeof conversation>;
@@ -51,11 +59,8 @@ export type Conversation = z.infer<typeof conversation>;
 const file = z.object({ name: z.string(), size: z.number(), path: z.string().nullable() });
 export type SharedFile = z.infer<typeof file>;
 
-const message = z.object({
+const message = preview.extend({
   id: z.string(),
-  mine: z.boolean(),
-  type: z.enum(["start", "say", "stop"]),
-  text: z.string(),
   files: z.array(file),
   createdAt: z.number(),
 });

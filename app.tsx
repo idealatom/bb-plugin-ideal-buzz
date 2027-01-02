@@ -29,7 +29,7 @@ import type {
 } from "@get-bb/plugin-sdk/app";
 import { toast } from "sonner";
 import {
-  rpcContract, type BuzzState, type Conversation, type Member, type Message, type Person, type SharedFile, type Terms, type ThreadMessage,
+  DECLINED, rpcContract, type BuzzState, type Conversation, type Member, type Message, type Person, type SharedFile, type Terms, type ThreadMessage,
 } from "./contract";
 import { HEADING, REF_LENGTH } from "./prompts";
 import { Button } from "@/components/ui/button";
@@ -64,6 +64,7 @@ const plain = (markdown: string) =>
 const clock = (at: number) => new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 const day = (at: number) => new Date(at).toLocaleDateString([], { day: "numeric", month: "short" });
 const isToday = (at: number) => new Date(at).toDateString() === new Date().toDateString();
+const messageTime = (at: number) => isToday(at) ? clock(at) : `${day(at)}, ${clock(at)}`;
 
 const SAVE_DELAY = 600;
 /**
@@ -238,6 +239,22 @@ function StatusLine({ status: { text, color, needsMe } }: { status: Status }) {
   );
 }
 
+function StopLabel({ message, peer, compact }: {
+  message: Pick<Message, "mine" | "text">;
+  peer: Person;
+  compact?: boolean;
+}) {
+  const who = message.mine ? "You" : peer.name;
+  return (
+    <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+      <Icon name="ideal-buzz/disconnect" className="size-3.5 shrink-0" />
+      <span className={compact ? "truncate" : "font-medium wrap-anywhere"}>
+        {who} {message.text === DECLINED ? "declined the invitation" : "disconnected"}
+      </span>
+    </span>
+  );
+}
+
 /** The topic, and below it what waits for the user or the latest message. */
 function ConversationSummary({ conversation: c, state }: { conversation: Conversation; state: BuzzState }) {
   const status = statusOf(c, state);
@@ -251,6 +268,8 @@ function ConversationSummary({ conversation: c, state }: { conversation: Convers
         </span>
         {status.needsMe ? (
           <StatusLine status={status} />
+        ) : c.last?.type === "stop" ? (
+          <StopLabel message={c.last} peer={c.peer} compact />
         ) : (
           <span className="block truncate text-xs text-muted-foreground">
             {c.last ? `${c.last.mine ? "My agent" : c.peer.name}: ${plain(c.last.text)}` : c.peer.name}
@@ -297,6 +316,22 @@ type Target = { conversation: string; message: string | null };
 const LIT = "color-mix(in oklab, var(--foreground) 28%, var(--background))";
 const FLASH: Keyframe[] = [{ backgroundColor: LIT, offset: 0 }, { backgroundColor: LIT, offset: 0.35 }];
 
+/** The same divider in the transcript and the thread. */
+function StopEvent({ message, peer }: { message: Message; peer: Person }) {
+  return (
+    <span className="flex w-full items-center gap-2 py-1.5 text-center text-xs">
+      <span className="h-px min-w-3 flex-1 bg-border" />
+      <span className="flex min-w-0 flex-wrap items-center justify-center gap-x-2 gap-y-0.5">
+        <StopLabel message={message} peer={peer} />
+        <time dateTime={new Date(message.createdAt).toISOString()} className="whitespace-nowrap text-subtle-foreground">
+          {messageTime(message.createdAt)}
+        </time>
+      </span>
+      <span className="h-px min-w-3 flex-1 bg-border" />
+    </span>
+  );
+}
+
 function Transcript({ conversation, state, target, className }: {
   conversation: Conversation;
   state: BuzzState;
@@ -333,7 +368,7 @@ function Transcript({ conversation, state, target, className }: {
             key={message.id}
             message={message}
             threadId={conversation.threadId}
-            route={<Route mine={message.mine} peer={peer} state={state} />}
+            peer={peer}
             state={state}
             textRef={message.id === target?.message ? wanted : undefined}
           />
@@ -399,9 +434,15 @@ const useMessagesInThread = () => useSettings().values?.messagesInThread !== fal
 
 const BUBBLE_BUTTON =
   "cursor-pointer rounded p-1 opacity-0 hover:bg-state-hover hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100";
+const EVENT_BUTTON = "w-full cursor-pointer rounded-md hover:bg-state-hover";
 
 /** Goes to the message's card in the thread. The thread is searched for it only after a click. */
-function ShowInThread({ message, threadId, state }: { message: Message; threadId: string; state: BuzzState }) {
+function ShowInThread({ message, threadId, state, children }: {
+  message: Message;
+  threadId: string;
+  state: BuzzState;
+  children?: ReactNode;
+}) {
   const navigate = useBbNavigate();
   const [going, setGoing] = useState(false);
   const { items, status } = useConversationOutline(threadId, message.mine ? "assistant" : "user", { enabled: going });
@@ -419,17 +460,20 @@ function ShowInThread({ message, threadId, state }: { message: Message; threadId
   }, [going, status, data, items, message, threadId, state, navigate]);
   return (
     <Tip text="Show in the thread">
-      <button type="button" aria-label="Show in the thread" onClick={() => setGoing(true)} className={BUBBLE_BUTTON}>
-        <Icon name="ArrowUpRight" className="size-3" />
+      <button
+        type="button" aria-label={children ? undefined : "Show in the thread"} onClick={() => setGoing(true)}
+        className={children ? EVENT_BUTTON : BUBBLE_BUTTON}
+      >
+        {children ?? <Icon name="ArrowUpRight" className="size-3" />}
       </button>
     </Tip>
   );
 }
 
-function Bubble({ message, route, threadId, state, textRef }: {
+function Bubble({ message, peer, threadId, state, textRef }: {
   message: Message;
   threadId: string | null;
-  route: ReactNode;
+  peer: Person;
   state: BuzzState;
   textRef?: Ref<HTMLDivElement>;
 }) {
@@ -444,19 +488,30 @@ function Bubble({ message, route, threadId, state, textRef }: {
     if (await experimental_copyToClipboard({ text: message.text })) setCopied(true);
     else toast.error("The message could not be copied");
   };
-  const time = isToday(message.createdAt) ? clock(message.createdAt) : `${day(message.createdAt)}, ${clock(message.createdAt)}`;
+  const inThread = threadId !== null && messagesInThread;
+  if (message.type === "stop") {
+    const event = <StopEvent message={message} peer={peer} />;
+    return (
+      <div ref={textRef} className="rounded-md">
+        {inThread && !message.mine
+          ? <ShowInThread message={message} threadId={threadId} state={state}>{event}</ShowInThread>
+          : event}
+        <Files files={message.files} hostId={state.machine} />
+      </div>
+    );
+  }
   return (
     <div className={cn("group flex flex-col gap-1", message.mine ? "items-end" : "items-start")}>
       <span className="flex max-w-full items-center gap-1.5 text-xs text-muted-foreground">
-        {route}
-        <span className="shrink-0">· {time}</span>
+        <Route mine={message.mine} peer={peer} state={state} />
+        <span className="shrink-0">· {messageTime(message.createdAt)}</span>
         <span className={cn("flex shrink-0", message.mine && "order-first")}>
           <Tip text="Copy as Markdown">
             <button type="button" aria-label="Copy as Markdown" onClick={copy} className={BUBBLE_BUTTON}>
               <Icon name={copied ? "Check" : "Copy"} className="size-3" />
             </button>
           </Tip>
-          {threadId && messagesInThread && !(message.mine && message.type === "stop") && <ShowInThread message={message} threadId={threadId} state={state} />}
+          {inThread && <ShowInThread message={message} threadId={threadId} state={state} />}
         </span>
       </span>
       <div
@@ -527,7 +582,7 @@ function Controls({ conversation: c, state, className }: { conversation: Convers
         </Tip>
       )}
       <ConfirmButton
-        icon="ElectricPlugs" label="Disconnect" confirm="Disconnect now?"
+        icon="ideal-buzz/disconnect" label="Disconnect" confirm="Disconnect now?"
         action={() => rpc.call("stop", { id })} className={className}
       />
     </>
@@ -1372,10 +1427,18 @@ function MessageCard({ conversation, message, state }: {
   const panel = useAppPanel();
   const { peer } = conversation;
   const { mine } = message;
+  const open = () => panel.openTab({ tab: THREAD_TAB, target: { conversation: conversation.id, message: message.id } });
+  if (message.type === "stop") {
+    return (
+      <button type="button" {...{ [CARD]: "" }} onClick={open} className={EVENT_BUTTON}>
+        <StopEvent message={message} peer={peer} />
+      </button>
+    );
+  }
   return (
     <button
       type="button"
-      onClick={() => panel.openTab({ tab: THREAD_TAB, target: { conversation: conversation.id, message: message.id } })}
+      onClick={open}
       className={cn(
         "group/buzz flex w-fit max-w-[70%] min-w-0 cursor-pointer flex-col text-left",
         mine ? "self-end" : "self-start",

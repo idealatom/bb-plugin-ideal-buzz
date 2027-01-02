@@ -5,7 +5,7 @@ import { userInfo } from "node:os";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { BuzzClient, STEP, parseInvite, parsePicture, type Incoming, type Member, type Profile, type RemoteFile, type Report } from "./buzz.js";
-import { rpcContract, terms, type Conversation, type DefaultTerms } from "./contract.js";
+import { DECLINED, rpcContract, terms, type Conversation, type DefaultTerms } from "./contract.js";
 import { DEFAULT_RULES, REPORTING, conversationPrompt, heading, type PromptMessage } from "./prompts.js";
 import { Store, shared, type ConversationRow, type MessageRow, type StoredFile } from "./store.js";
 
@@ -388,7 +388,7 @@ export default async function plugin(bb: BbPluginApi) {
 
   /** Tells the other person that the conversation is over. */
   async function sendStop(row: ConversationRow): Promise<void> {
-    const text = row.status === "invited" ? "Declined." : "Disconnected by the user.";
+    const text = row.status === "invited" ? DECLINED : "Disconnected by the user.";
     store.addMessage(row.id, await connectionOf(row).post(row.id, { type: "stop", text }), true);
   }
   function close(id: string): void {
@@ -710,7 +710,7 @@ export default async function plugin(bb: BbPluginApi) {
       threadId: row.work_thread_id,
       progress: row.host === host && row.status === "open" ? store.progress(row.id, me) : null,
       messageCount: count,
-      last: last && { mine: last.author === me, text: last.text },
+      last: last && { mine: last.author === me, type: last.type, text: last.text },
       updatedAt: last?.created_at ?? row.created_at,
     };
   }

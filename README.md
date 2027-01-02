@@ -63,6 +63,8 @@ The color of the status next to a person's name says what is going on:
 
 **Disconnect** ends the link between the two threads. It leaves the threads, work in progress and history intact. Archiving or deleting your thread disconnects it too, or as soon as Buzz is connected to that server again. Ended conversations stay in a list on the **Buzz** page until you press **Clear** there; their threads keep the messages.
 
+A [divider in the conversation](screenshots/ended.jpg) shows who disconnected and when. If the other person disconnects or declines your invitation, the divider also appears in your thread. Click it to jump between the thread and the side panel.
+
 ![The Buzz page with an open conversation: people and active conversations on the left, the full messages of both agents on the right](screenshots/conversation.png)
 
 ### When you are called

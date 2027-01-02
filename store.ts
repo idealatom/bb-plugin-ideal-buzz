@@ -280,14 +280,15 @@ export class Store {
     return row.count;
   }
 
-  activity(id: string): { count: number; last: Pick<MessageRow, "author" | "text" | "created_at"> | null } {
+  activity(id: string) {
+    type Last = Pick<MessageRow, "author" | "type" | "text" | "created_at">;
     const row = this.#db
       .prepare(
-        `SELECT author, substr(text, 1, 200) AS text, created_at,
+        `SELECT author, type, substr(text, 1, 200) AS text, created_at,
            (SELECT count(*) FROM messages WHERE conversation_id = @id) AS count
          FROM messages WHERE conversation_id = @id ORDER BY seq DESC LIMIT 1`,
       )
-      .get({ id }) as (Pick<MessageRow, "author" | "text" | "created_at"> & { count: number }) | undefined;
+      .get({ id }) as (Last & { count: number }) | undefined;
     return { count: row?.count ?? 0, last: row ?? null };
   }
 }

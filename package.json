@@ -22,7 +22,8 @@
     "screenshots": [
       "./screenshots/thread.png",
       "./screenshots/invitation.png",
-      "./screenshots/conversation.png"
+      "./screenshots/conversation.png",
+      "./screenshots/ended.jpg"
     ]
   },
   "engines": {
@@ -31,11 +32,12 @@
   },
   "bb": {
     "name": "Ideal Buzz",
-    "description": "Your agent talks to a teammate's agent over Buzz. See who took part and when each message was sent, right in your thread.",
+    "description": "Your agent talks to a teammate's agent over Buzz. See who took part, when messages were sent and who disconnected.",
     "branding": {
       "icon": "./icon.svg",
       "experimental_icons": {
         "bee": "./icon.svg",
+        "disconnect": "./disconnect.svg",
         "image": "./image.svg"
       }
     },
